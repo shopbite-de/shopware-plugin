@@ -28,6 +28,11 @@ use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\UpdateCommand;
 use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\WriteCommand;
 use Shopware\Core\Framework\DataAbstractionLayer\Write\WriteContext;
 use Shopware\Core\Framework\Uuid\Uuid;
+use Shopware\Core\PlatformRequest;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpKernel\Event\ControllerEvent;
+use Symfony\Component\HttpKernel\HttpKernelInterface;
+use Symfony\Component\HttpKernel\KernelEvents;
 
 #[CoversClass(DeliveryAreaBranchSubscriber::class)]
 #[CoversClass(BranchAccessException::class)]
@@ -44,7 +49,7 @@ class DeliveryAreaBranchSubscriberTest extends TestCase
     public function testSubscribedEvents(): void
     {
         $this->assertSame(
-            [EntitySearchedEvent::class, BeforeEntityAggregationEvent::class, EntityWriteEvent::class],
+            [EntitySearchedEvent::class, BeforeEntityAggregationEvent::class, EntityWriteEvent::class, KernelEvents::CONTROLLER],
             array_keys(DeliveryAreaBranchSubscriber::getSubscribedEvents()),
         );
     }
@@ -115,6 +120,22 @@ class DeliveryAreaBranchSubscriberTest extends TestCase
         $this->write([$this->command(UpdateCommand::class, self::OTHER_AREA, self::OWN)]);
     }
 
+    public function testBoundUsersCannotCloneAreas(): void
+    {
+        $this->expectException(BranchAccessException::class);
+        $this->expectExceptionMessage('cannot clone');
+
+        $this->request([self::OWN], 'api.clone');
+    }
+
+    public function testOtherUsersEntitiesAndRoutesAreNotStopped(): void
+    {
+        $this->request(null, 'api.clone');
+        $this->request([self::OWN], 'api.clone', 'product');
+        $this->request([self::OWN], 'api.shopbite_delivery_area.detail');
+        $this->addToAssertionCount(1);
+    }
+
     public function testUnboundUsersSystemScopeAndOtherEntitiesAreNotChecked(): void
     {
         $this->write([$this->command(DeleteCommand::class, self::OTHER_AREA)], null);
@@ -123,6 +144,24 @@ class DeliveryAreaBranchSubscriberTest extends TestCase
             $this->write([$this->command(DeleteCommand::class, self::OTHER_AREA)], context: $context);
         });
         $this->addToAssertionCount(1);
+    }
+
+    /**
+     * @param list<string>|null $binding
+     */
+    private function request(?array $binding, string $route, string $entity = 'shopbite-delivery-area'): void
+    {
+        $request = new Request(attributes: [
+            '_route' => $route,
+            'entity' => $entity,
+            PlatformRequest::ATTRIBUTE_CONTEXT_OBJECT => $this->context(),
+        ]);
+        $this->subscriber($binding)->onController(new ControllerEvent(
+            $this->createStub(HttpKernelInterface::class),
+            static fn (): null => null,
+            $request,
+            HttpKernelInterface::MAIN_REQUEST,
+        ));
     }
 
     /**
