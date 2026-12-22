@@ -604,6 +604,36 @@
           }
         }
       },
+      "Product": {
+        "type": "object",
+        "properties": {
+          "extensions": {
+            "type": "object",
+            "properties": {
+              "shopbiteMainVariant": {
+                "$ref": "#/components/schemas/ShopBiteMainVariant"
+              }
+            }
+          }
+        }
+      },
+      "ShopBiteMainVariant": {
+        "type": "object",
+        "description": "The configured main variant of a product with variants. Only in the answer of /product/{productId}, for a variant or a parent with variants",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "nullable": true,
+            "description": "Null: no main variant is set, or it is not available in this sales channel"
+          },
+          "apiAlias": {
+            "type": "string",
+            "enum": ["shopbite_main_variant"]
+          }
+        },
+        "required": ["id"]
+      },
       "ShopBiteWishlistItem": {
         "type": "object",
         "description": "A configured dish on the customer's wishlist",
