@@ -4,24 +4,16 @@ declare(strict_types=1);
 
 namespace ShopBite\Tests\Unit\Checkout\Cart\Order;
 
-use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\UsesClass;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\AbstractLogger;
 use Psr\Log\LogLevel;
-use ShopBite\Checkout\Cart\DeliveryArea\DeliveryAreaError;
 use ShopBite\Checkout\Cart\Order\OrderRefusedException;
 use ShopBite\Checkout\Cart\Order\RefusedOrderPersister;
 use ShopBite\Checkout\Cart\Ordering\OrderingClosedError;
 use ShopBite\Checkout\Cart\Ordering\OrderingWindow;
-use ShopBite\DeliveryArea\DeliveryAreaCollection;
-use ShopBite\DeliveryArea\DeliveryAreaEntity;
-use ShopBite\DeliveryArea\DeliveryAreas;
-use ShopBite\DeliveryArea\DeliveryDestination;
-use ShopBite\Tests\Unit\DeliveryArea\DeliveryAreaFixtures;
-use ShopBite\Tests\Unit\DeliveryArea\DeliveryAreaMatcherTest;
 use Shopware\Core\Checkout\Cart\Cart;
 use Shopware\Core\Checkout\Cart\CartException;
 use Shopware\Core\Checkout\Cart\Error\Error;
@@ -30,6 +22,7 @@ use Shopware\Core\Checkout\Cart\Error\GenericCartError;
 use Shopware\Core\Checkout\Cart\Exception\InvalidCartException;
 use Shopware\Core\Checkout\Cart\Order\OrderPersisterInterface;
 use Shopware\Core\Framework\Api\EventListener\ErrorResponseFactory;
+use Shopware\Core\System\SalesChannel\SalesChannelContext;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Event\ExceptionEvent;
 use Symfony\Component\HttpKernel\EventListener\ErrorListener;
@@ -37,21 +30,13 @@ use Symfony\Component\HttpKernel\HttpKernelInterface;
 
 #[CoversClass(RefusedOrderPersister::class)]
 #[CoversClass(OrderRefusedException::class)]
-#[UsesClass(DeliveryAreaError::class)]
 #[UsesClass(OrderingClosedError::class)]
-#[UsesClass(DeliveryAreaCollection::class)]
-#[UsesClass(DeliveryAreaEntity::class)]
-#[UsesClass(DeliveryAreas::class)]
-#[UsesClass(DeliveryDestination::class)]
-#[AllowMockObjectsWithoutExpectations]
 class RefusedOrderPersisterTest extends TestCase
 {
-    use DeliveryAreaFixtures;
-
     #[DataProvider('ownRules')]
     public function testRefusalByAnOwnRuleIsAnExpectedAnswer(string $rule): void
     {
-        $errors = [$this->ownError($rule)];
+        $errors = [new OrderingClosedError($rule)];
         $refusal = $this->refusal($errors);
 
         $this->assertInstanceOf(OrderRefusedException::class, $refusal);
@@ -67,22 +52,20 @@ class RefusedOrderPersisterTest extends TestCase
         yield 'ordering paused' => [OrderingWindow::PAUSED];
         yield 'holiday' => [OrderingWindow::HOLIDAY];
         yield 'outside the opening hours' => [OrderingWindow::CLOSED];
-        yield 'outside every delivery area' => [DeliveryAreaError::OUTSIDE];
-        yield 'below the minimum order value' => [DeliveryAreaError::BELOW_MINIMUM];
     }
 
     public function testSeveralOwnRulesAndAForeignNoticeAreAnExpectedAnswer(): void
     {
-        $errors = [$this->ownError(OrderingWindow::PAUSED), $this->ownError(DeliveryAreaError::OUTSIDE), $this->foreignError(false)];
+        $errors = [new OrderingClosedError(OrderingWindow::PAUSED), new OrderingClosedError(OrderingWindow::HOLIDAY), $this->foreignError(false)];
         $refusal = $this->refusal($errors);
 
         $this->assertSame(LogLevel::NOTICE, $this->logLevel($refusal));
         $this->assertAnswer(400, 'Bad Request', $errors, $refusal);
     }
 
-    public function testTextOfTheGuestIsNotParsedAgain(): void
+    public function testTextOfAnErrorIsNotParsedAgain(): void
     {
-        $errors = [DeliveryAreaError::outside(new DeliveryDestination('99999', '{{ errors }}', null), $this->context())];
+        $errors = [new OrderingClosedError('{{ errors }}')];
 
         $this->assertAnswer(400, 'Bad Request', $errors, $this->refusal($errors));
     }
@@ -99,7 +82,7 @@ class RefusedOrderPersisterTest extends TestCase
 
     public function testForeignCartErrorNextToAnOwnRuleStaysAsItIs(): void
     {
-        $errors = [$this->ownError(OrderingWindow::PAUSED), $this->foreignError(true)];
+        $errors = [new OrderingClosedError(OrderingWindow::PAUSED), $this->foreignError(true)];
         $refusal = $this->refusal($errors);
 
         $this->assertSame(InvalidCartException::class, $refusal::class);
@@ -119,13 +102,13 @@ class RefusedOrderPersisterTest extends TestCase
         $inner->method('persist')->willThrowException($exception);
 
         $this->expectExceptionObject($exception);
-        new RefusedOrderPersister($inner)->persist(new Cart('token'), $this->context());
+        new RefusedOrderPersister($inner)->persist(new Cart('token'), $this->createStub(SalesChannelContext::class));
     }
 
     public function testPlacedOrderPasses(): void
     {
         $cart = new Cart('token');
-        $context = $this->context();
+        $context = $this->createStub(SalesChannelContext::class);
         $inner = $this->createMock(OrderPersisterInterface::class);
         $inner->expects($this->once())->method('persist')->with($cart, $context)->willReturn('order-id');
 
@@ -143,7 +126,7 @@ class RefusedOrderPersisterTest extends TestCase
         $inner->method('persist')->willThrowException(CartException::invalidCart($cart->getErrors()));
 
         try {
-            new RefusedOrderPersister($inner)->persist($cart, $this->context());
+            new RefusedOrderPersister($inner)->persist($cart, $this->createStub(SalesChannelContext::class));
         } catch (InvalidCartException $exception) {
             return $exception;
         }
@@ -189,19 +172,6 @@ class RefusedOrderPersisterTest extends TestCase
         $this->assertSame($exception, $event->getThrowable());
 
         return $logger->level;
-    }
-
-    private function ownError(string $rule): Error
-    {
-        $area = DeliveryAreaMatcherTest::area('a', [['12345', null]], 15.0, 2.5);
-        $error = match ($rule) {
-            DeliveryAreaError::OUTSIDE => DeliveryAreaError::outside(new DeliveryDestination('99999', 'Musterstadt', null), $this->context()),
-            DeliveryAreaError::BELOW_MINIMUM => DeliveryAreaError::belowMinimum(new DeliveryDestination('12345', 'Musterstadt', $area), 9.5, $this->context()),
-            default => new OrderingClosedError($rule),
-        };
-        $this->assertInstanceOf(Error::class, $error);
-
-        return $error;
     }
 
     private function foreignError(bool $blocks): Error

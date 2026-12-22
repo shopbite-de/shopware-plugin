@@ -10,7 +10,7 @@
       "get": {
         "tags": ["ShopBite"],
         "summary": "Get ShopBite configuration",
-        "description": "Retrieves ShopBite configuration including checkout status, the fulfillment and lead time of each shipping method and the delivery areas",
+        "description": "Retrieves ShopBite configuration including checkout status and the fulfillment and lead time of each shipping method",
         "operationId": "shopbite.config.get",
         "parameters": [],
         "responses": {
@@ -81,61 +81,6 @@
                 }
               }
             }
-          }
-        },
-        "security": [
-          {
-            "StoreApiKey": []
-          }
-        ]
-      }
-    },
-    "/shopbite/delivery-area": {
-      "post": {
-        "tags": ["ShopBite"],
-        "summary": "Check whether an address is in a delivery area",
-        "description": "Tells whether the sales channel delivers to a postal code and locality, and with which minimum order value and fee, by the same rules as the cart. Also available as GET with the same query parameters. Without delivery areas in effect every address is served (enabled false, served true, area null).",
-        "operationId": "shopbite.delivery-area.check",
-        "parameters": [],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": ["postalCode"],
-                "properties": {
-                  "postalCode": {
-                    "type": "string",
-                    "description": "Compared without blanks and case"
-                  },
-                  "locality": {
-                    "type": "string",
-                    "description": "The city of the address, compared without case, accents and punctuation"
-                  },
-                  "countryId": {
-                    "type": "string",
-                    "pattern": "^[0-9a-f]{32}$",
-                    "description": "Default: the country of the sales channel, the only one that is served"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Whether the address is served",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ShopBiteDeliveryAreaCheck"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "postalCode is missing (FRAMEWORK__MISSING_REQUEST_PARAMETER)"
           }
         },
         "security": [
@@ -436,100 +381,9 @@
               },
               "required": ["id", "fulfillment", "leadTimeMinutes"]
             }
-          },
-          "deliveryAreas": {
-            "type": "object",
-            "properties": {
-              "enabled": {
-                "type": "boolean",
-                "description": "Whether delivery is limited to the areas: the setting is on and there is an active area"
-              },
-              "areas": {
-                "type": "array",
-                "description": "The active areas in display order, empty when not enabled",
-                "items": {
-                  "$ref": "#/components/schemas/ShopBiteDeliveryArea"
-                }
-              }
-            },
-            "required": ["enabled", "areas"]
           }
         },
-        "required": ["isCheckoutEnabled", "menuCategoryId", "shippingMethods", "deliveryAreas"]
-      },
-      "ShopBiteDeliveryArea": {
-        "type": "object",
-        "description": "An area the sales channel delivers to. Amounts are gross, in the currency of the context",
-        "properties": {
-          "id": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{32}$"
-          },
-          "name": {
-            "type": "string"
-          },
-          "postalCodes": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "postalCode": {
-                  "type": "string"
-                },
-                "locality": {
-                  "type": "string",
-                  "nullable": true,
-                  "description": "Only this locality of the postal code is served; null: the whole postal code"
-                }
-              },
-              "required": ["postalCode", "locality"]
-            }
-          },
-          "minimumOrderValue": {
-            "type": "number",
-            "format": "float",
-            "minimum": 0,
-            "description": "Minimum value of the goods after discounts, without shipping; 0: no minimum"
-          },
-          "deliveryFee": {
-            "type": "number",
-            "format": "float",
-            "minimum": 0,
-            "description": "The shipping cost of a delivery to this area"
-          }
-        },
-        "required": ["id", "name", "postalCodes", "minimumOrderValue", "deliveryFee"]
-      },
-      "ShopBiteDeliveryAreaCheck": {
-        "type": "object",
-        "properties": {
-          "enabled": {
-            "type": "boolean",
-            "description": "Whether delivery is limited to the areas of the sales channel"
-          },
-          "served": {
-            "type": "boolean",
-            "description": "Whether delivery to this address can be ordered"
-          },
-          "localityRequired": {
-            "type": "boolean",
-            "description": "No locality was sent, but it can change the answer: an area names a locality for this postal code"
-          },
-          "area": {
-            "nullable": true,
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/ShopBiteDeliveryArea"
-              }
-            ],
-            "description": "The area of the address, null when none applies"
-          },
-          "apiAlias": {
-            "type": "string",
-            "enum": ["shopbite_delivery_area_check"]
-          }
-        },
-        "required": ["enabled", "served", "localityRequired", "area"]
+        "required": ["isCheckoutEnabled", "menuCategoryId", "shippingMethods"]
       },
       "BusinessHour": {
         "type": "object",

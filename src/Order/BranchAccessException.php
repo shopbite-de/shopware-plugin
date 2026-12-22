@@ -8,8 +8,7 @@ use Shopware\Core\Framework\HttpException;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
- * A user bound to branches asked for orders or delivery areas of other branches, or for a path
- * that could reach orders.
+ * A user bound to branches asked for orders of other branches, or for a path that could reach them.
  */
 final class BranchAccessException extends HttpException
 {
@@ -32,24 +31,6 @@ final class BranchAccessException extends HttpException
             self::ACCESS_DENIED,
             'This {{ entity }} belongs to an order of another branch.',
             ['entity' => $entity],
-        );
-    }
-
-    public static function deliveryArea(): self
-    {
-        return new self(
-            Response::HTTP_FORBIDDEN,
-            self::ACCESS_DENIED,
-            'This delivery area belongs to another branch.',
-        );
-    }
-
-    public static function deliveryAreaClone(): self
-    {
-        return new self(
-            Response::HTTP_FORBIDDEN,
-            self::ACCESS_DENIED,
-            'Users bound to a branch cannot clone delivery areas.',
         );
     }
 }
