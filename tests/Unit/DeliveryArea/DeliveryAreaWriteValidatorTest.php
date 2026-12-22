@@ -67,6 +67,15 @@ class DeliveryAreaWriteValidatorTest extends TestCase
         yield 'other field changed' => [UpdateCommand::class, ['delivery_fee' => 3.0], []];
         yield 'unusable locality' => [UpdateCommand::class, ['postal_codes' => '[{"postalCode":"12345"},{"postalCode":"12345","locality":"-"}]'], ['/0/postalCodes/1/locality']];
         yield 'blank locality is none' => [UpdateCommand::class, ['postal_codes' => '[{"postalCode":"12345","locality":" "}]'], []];
+        yield 'null entry' => [InsertCommand::class, ['postal_codes' => '[null]'], ['/0/postalCodes/0']];
+        yield 'null after a valid entry' => [UpdateCommand::class, ['postal_codes' => '[{"postalCode":"12345"},null]'], ['/0/postalCodes/1']];
+        yield 'scalar entries' => [UpdateCommand::class, ['postal_codes' => '["12345",12345,true]'], ['/0/postalCodes/0', '/0/postalCodes/1', '/0/postalCodes/2']];
+        yield 'list as entry' => [UpdateCommand::class, ['postal_codes' => '[["12345"],[]]'], ['/0/postalCodes/0', '/0/postalCodes/1']];
+        yield 'entry without the key' => [UpdateCommand::class, ['postal_codes' => '[{},{"locality":"Musterdorf"}]'], ['/0/postalCodes/0', '/0/postalCodes/1']];
+        yield 'unknown key' => [UpdateCommand::class, ['postal_codes' => '[{"postalCode":"12345","city":"Musterdorf"}]'], ['/0/postalCodes/0']];
+        yield 'wrong types' => [UpdateCommand::class, ['postal_codes' => '[{"postalCode":12345},{"postalCode":null},{"postalCode":"12345","locality":1},{"postalCode":"12345","locality":["Musterdorf"]}]'], ['/0/postalCodes/0', '/0/postalCodes/1', '/0/postalCodes/2', '/0/postalCodes/3']];
+        yield 'unusable postal codes' => [UpdateCommand::class, ['postal_codes' => '[{"postalCode":"-"},{"postalCode":" "},{"postalCode":""},{"postalCode":"\u200b"}]'], ['/0/postalCodes/0/postalCode', '/0/postalCodes/1/postalCode', '/0/postalCodes/2/postalCode', '/0/postalCodes/3/postalCode']];
+        yield 'null in columns with a default' => [InsertCommand::class, ['postal_codes' => self::VALID, 'minimum_order_value' => null, 'delivery_fee' => null, 'active' => null, 'position' => null], ['/0/minimumOrderValue', '/0/deliveryFee', '/0/active', '/0/position']];
         yield 'negative amounts' => [UpdateCommand::class, ['minimum_order_value' => -1.0, 'delivery_fee' => -0.01], ['/0/minimumOrderValue', '/0/deliveryFee']];
         yield 'deleted' => [DeleteCommand::class, [], []];
         yield 'other entity' => [InsertCommand::class, ['delivery_fee' => -1.0], [], 'shopbite_holiday'];

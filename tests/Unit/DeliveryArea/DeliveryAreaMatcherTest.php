@@ -115,7 +115,11 @@ class DeliveryAreaMatcherTest extends TestCase
     public function testAreaIsUsableWithOneUsableEntry(): void
     {
         $this->assertFalse(DeliveryAreaMatcher::isUsable(self::area('a', [])));
-        $this->assertFalse(DeliveryAreaMatcher::isUsable(self::area('a', [[' ', null]])));
+        foreach ([' ', '-', "\u{200b}"] as $postalCode) {
+            $area = self::area('a', [[$postalCode, null]]);
+            $this->assertFalse(DeliveryAreaMatcher::isUsable($area));
+            $this->assertNull(DeliveryAreaMatcher::match(new DeliveryAreaCollection([$area]), $postalCode, 'Musterstadt'));
+        }
         $this->assertTrue(DeliveryAreaMatcher::isUsable(self::area('a', [['12345', '-'], ['12345', null]])));
     }
 
