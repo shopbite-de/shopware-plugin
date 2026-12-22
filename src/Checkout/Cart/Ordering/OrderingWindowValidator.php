@@ -36,7 +36,7 @@ final readonly class OrderingWindowValidator implements CartValidatorInterface
     public const string DEFAULT_TIME_ZONE = 'Europe/Berlin';
 
     /** Set by the administration's order proxy (CheckoutPermissions::ALLOW_PRODUCT_PRICE_OVERWRITES). */
-    private const string ADMIN_ORDER_PERMISSION = 'allowProductPriceOverwrites';
+    public const string ADMIN_ORDER_PERMISSION = 'allowProductPriceOverwrites';
 
     /**
      * @param EntityRepository<BusinessHourCollection> $businessHourRepository
