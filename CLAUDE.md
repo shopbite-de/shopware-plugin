@@ -88,6 +88,10 @@ Entity `shopbite_wishlist_item` (customer, sales channel, product + version, den
 
 `WishlistConfiguration` normalises `without`/`extras` (trim, drop empty, unique, sort) and is the only place that compares configurations. Products are loaded through `sales_channel.product.repository`, so inactive or invisible products count as unknown. Errors are `WishlistException` (`SHOPBITE__WISHLIST_*`).
 
+### Main variant (`src/Product/`)
+
+`MainVariantProductDetailRoute` decorates Shopware's `ProductDetailRoute` and adds the extension `shopbiteMainVariant` (`{"id": <variant id>|null}`) to the product of `/store-api/product/{id}` when it is a variant or a parent with variants; no extension otherwise. `ProductExtension` declares it as a runtime field of `product`: the Store API silently drops an entity extension that is not an `ApiAware` field, which unit tests do not show. The id comes from the parent's `variantListingConfig`, which variants inherit in the DAL. When it is not the product of the answer, one `searchIds` checks that it is a variant of the same parent, active, visible in the sales channel (`VISIBILITY_LINK`) and not hidden as sold out, the conditions of the core route; otherwise the id is `null`. A decorator, not a `product.loaded` subscriber, so listings cost nothing. No cache tag of its own: the core route tags the answer with the parent, which Shopware invalidates on writes to the parent or a variant (collected, applied by the scheduled task `shopware.invalidate_cache` every five minutes; Shopware caches this route only with the feature flag `CACHE_REWORK`). A request with `includes.product` must list `shopbiteMainVariant`.
+
 **Currently in progress:** `src/Voucher/` (Voucher + Redemption definitions) and its migration exist but are not yet registered in `services.xml` or wired to a route or admin module.
 
 ### Checkout extensions (`src/Checkout/Cart/`)

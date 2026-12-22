@@ -190,6 +190,15 @@
             <argument type="service" id=".inner"/>
         </service>
 
+        <!-- Names the configured main variant in the answer of /store-api/product/{id} -->
+        <service id="ShopBite\Product\SalesChannel\MainVariantProductDetailRoute"
+                 decorates="Shopware\Core\Content\Product\SalesChannel\Detail\ProductDetailRoute">
+            <argument type="service" id=".inner"/>
+            <argument type="service" id="sales_channel.product.repository"/>
+            <argument type="service" id="Shopware\Core\System\SystemConfig\SystemConfigService"/>
+            <argument type="service" id="Shopware\Core\Content\Product\SalesChannel\ProductCloseoutFilterFactory"/>
+        </service>
+
         <!-- DAL entity definitions -->
         <service id="ShopBite\Holiday\HolidayDefinition">
             <tag name="shopware.entity.definition"/>
@@ -212,6 +221,10 @@
         </service>
 
         <!-- Entity extension(s) -->
+        <service id="ShopBite\Extension\Product\ProductExtension">
+            <tag name="shopware.entity.extension"/>
+        </service>
+
         <service id="ShopBite\Extension\SalesChannel\SalesChannelExtension">
             <tag name="shopware.entity.extension"/>
         </service>
