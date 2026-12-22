@@ -136,20 +136,20 @@ A restaurant can limit delivery to areas, each with its own minimum order value 
 | Position | display order, and which area applies when several match |
 | Active | inactive areas count as not there |
 
-Both amounts are gross, in the shop's default currency (converted for other currencies).
+Both amounts are gross, in the shop's default currency (converted for other currencies). For customers with net or tax-free prices the goods are converted back to gross; because their unit prices are rounded net, the result can be a cent off.
 
 **Switch**: the plugin setting *Deliver only to the delivery areas* (`deliveryAreasEnabled`, per sales channel, off by default). **Off, or on without an active area, nothing changes**: delivery everywhere, no minimum, the delivery method's own price. So the switch can be turned on before the first area exists, and deactivating the last area opens delivery to everybody again.
 
 With the areas in effect, for a cart with a delivery method (fulfillment `delivery`) and a delivery address:
 
-- The fee of the area is the shipping cost, taxed like any shipping cost (tax setting of the shipping method; customers with net prices get the matching net amount). It appears in cart, order and mails. The method's own prices and price rules do not apply; products with free shipping and shipping promotions do.
+- The fee of the area is the shipping cost, taxed like any shipping cost (tax setting of the shipping method; customers with net prices get the matching net amount, tax-free customers too, there by the average tax rate of the goods). It appears in cart, order and mails. The method's own prices and price rules do not apply; products with free shipping and shipping promotions do.
 - An address outside every area, or goods below the minimum, block the order with a cart error (see below). The cart itself can always be changed.
 
 Never affected: pickup, orders entered in the administration (no check; their shipping costs can be changed by hand) and existing orders. A guest **without an address** is not checked and sees the delivery method's own price: the area is unknown, and nobody can order without an address.
 
 Which area an address is in:
 
-- Postal codes are compared without blanks and case. Cities are compared as a whole, without case, accents and punctuation: `Müsterdorf` = `MUESTERDORF` = `Musterdorf`, but not `Musterstadt-Müsterdorf`. Abbreviations are not resolved (`St.` is not `Sankt`). Add a second row for another spelling.
+- Postal codes are compared without blanks and case. Cities are compared as a whole, without case, accents and punctuation: `Müsterdorf` = `MUESTERDORF` = `Musterdorf`, but not `Musterstadt-Müsterdorf`. Abbreviations are not resolved (`St.` is not `Sankt`). A country prefix is part of the postal code: an address with `D-12345` is outside an area with `12345`, so the shop's address form should ask for the code only. Add a second row for another spelling.
 - An entry with the city of the address wins over an entry for the whole postal code. Among equals the area listed first wins (position, then name, then id).
 - Areas are in the **country of the sales channel** (its default country); the same postal code in another country is outside.
 
@@ -179,7 +179,7 @@ Cart errors (`errors.<key>`, `level` 20, `block` true; `message` is German for G
 
 `localityRequired: true` means that no locality was sent although an area names one for this postal code, so ask for the city. Without areas in effect every address is `served` with `area: null`. Shopware caches neither route.
 
-Admin API: entity `shopbite_delivery_area` (`/api/shopbite-delivery-area`), allowed for `ShopBite Management`; users bound to branches read and write only the areas of their branches (403 otherwise). Uninstalling without *keep user data* deletes the areas.
+Admin API: entity `shopbite_delivery_area` (`/api/shopbite-delivery-area`), allowed for `ShopBite Management`; users bound to branches read and write only the areas of their branches (403 otherwise). Refused with 400: an area without postal codes, a city without letters or digits (`-`), negative amounts. Users bound to branches cannot clone areas. Uninstalling without *keep user data* deletes the areas.
 
 ## Allergens and additives
 
