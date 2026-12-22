@@ -18,7 +18,7 @@ The ShopBite plugin extends Shopware 6 with specialized features tailored for th
     - Receipt print type processing for specialized fulfillment workflows.
     - Ordering window: a cart validator blocks Store API orders while ordering is paused for the sales channel (`isCheckoutEnabled`), on holidays and when no opening interval of today ends after now plus the lead time of the cart's shipping method (orders for later today are allowed, intervals past midnight count). Time zone: the sales channel's business time zone (Shopware 6.7.13+), else Europe/Berlin. Cart error keys: `shopbite-ordering-paused`, `shopbite-ordering-holiday`, `shopbite-ordering-closed`.
 - **Delivery and pickup**: each shipping method carries its fulfillment (custom field) and lead time (its Shopware delivery time), see [Delivery and pickup](#delivery-and-pickup).
-- **Main variant**: `/store-api/product/{id}` names the main variant set for a product with variants in `extensions.shopbiteMainVariant` (`{"id": "<variant id>"}`, `null` when none is set or available), because Shopware answers with an arbitrary cheapest variant without saying so.
+- **Main variant**: `/store-api/product/{id}` names the main variant set for a product with variants in `extensions.shopbiteMainVariant` (`{"id": "<variant id>"}`, or `{"id": null}` when none is set or available), because Shopware answers with an arbitrary cheapest variant without saying so.
 - **Headless Optimized**: Designed from the ground up to work with the ShopBite Nuxt storefront and the Shopware Store API.
 
 ## Integration

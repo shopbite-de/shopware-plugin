@@ -63,10 +63,12 @@ final class MainVariantProductDetailRoute extends AbstractProductDetailRoute
 
     private function mainVariantId(SalesChannelProductEntity $product, SalesChannelContext $context): ?string
     {
-        // Variants inherit the configuration of their parent
+        // Variants inherit the configuration of their parent, unless one was written on the variant
+        // itself (even as null): then the parent's main variant is not seen and the id is null
         $mainVariantId = $product->getVariantListingConfig()?->getMainVariantId();
 
-        // The product of the answer has passed the checks below in the core route
+        // The product of the answer has passed the checks below in the core route (except in
+        // Shopware 6.7.5.1, which does not hide a sold-out main variant when the parent is asked)
         if ($mainVariantId === null || $mainVariantId === $product->getId()) {
             return $mainVariantId;
         }
