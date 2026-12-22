@@ -2,5 +2,31 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
   "minimumReleaseAge": "3 days",
-  "internalChecksFilter": "strict"
+  "internalChecksFilter": "strict",
+  "constraints": {
+    "php": "~8.4.0"
+  },
+  "packageRules": [
+    {
+      "description": "The ranges in require are the plugin's compatibility promise: Renovate updates only the lock file within them",
+      "matchManagers": ["composer"],
+      "matchDepTypes": ["require"],
+      "rangeStrategy": "in-range-only"
+    },
+    {
+      "description": "constraints.php above is the PHP version of the CI matrix: raise it by hand together with .github/workflows/ci.yml",
+      "matchManagers": ["renovate-config"],
+      "matchDepNames": ["php"],
+      "enabled": false
+    }
+  ],
+  "lockFileMaintenance": {
+    "enabled": true,
+    "draftPR": true,
+    "minimumReleaseAge": null,
+    "prBodyNotes": [
+      "Renovate cannot check the release age here, and CI does not install this lock file. Mark this draft as ready only when every changed package in `composer.lock` is at least three days old and `composer install && make check` passes on this branch."
+    ]
+  },
+  "osvVulnerabilityAlerts": true
 }
