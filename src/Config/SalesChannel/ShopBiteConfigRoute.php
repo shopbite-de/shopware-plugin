@@ -7,6 +7,8 @@ namespace ShopBite\Config\SalesChannel;
 use function Psl\Type\bool;
 use function Psl\Type\string;
 
+use ShopBite\DeliveryArea\DeliveryAreaEntity;
+use ShopBite\DeliveryArea\DeliveryAreas;
 use ShopBite\Fulfillment\ShippingMethodLeadTimes;
 use ShopBite\Settings\RestaurantSettings;
 use Shopware\Core\Framework\Plugin\Exception\DecorationPatternException;
@@ -23,6 +25,7 @@ final readonly class ShopBiteConfigRoute
     public function __construct(
         private SystemConfigService $systemConfigService,
         private ShippingMethodLeadTimes $leadTimes,
+        private ?DeliveryAreas $deliveryAreas = null,
     ) {
     }
 
@@ -58,7 +61,21 @@ final readonly class ShopBiteConfigRoute
                 $context->getSalesChannel()->getNavigationCategoryId(),
             ),
             $this->leadTimes->storefront($salesChannelId, $context->getContext()),
+            $this->deliveryAreas($context),
         ));
+    }
+
+    /**
+     * @return array{enabled: bool, areas: list<array{id: string, name: string, postalCodes: list<array{postalCode: string, locality: string|null}>, minimumOrderValue: float, deliveryFee: float}>}
+     */
+    private function deliveryAreas(SalesChannelContext $context): array
+    {
+        $areas = array_values(array_map(
+            static fn (DeliveryAreaEntity $area): array => DeliveryAreas::present($area, $context),
+            $this->deliveryAreas?->active($context)->getElements() ?? [],
+        ));
+
+        return ['enabled' => $areas !== [], 'areas' => $areas];
     }
 
     /**
