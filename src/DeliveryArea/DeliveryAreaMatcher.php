@@ -56,9 +56,37 @@ final readonly class DeliveryAreaMatcher
         return trim((string) preg_replace('/[^\p{L}\p{N}]+/u', ' ', $locality));
     }
 
+    /**
+     * A locality without letters and digits ("-"). It is neither a place nor empty (= the whole
+     * postal code), so it is refused on write and matches nothing.
+     */
+    public static function isUnusableLocality(string $locality): bool
+    {
+        return self::normalizeLocality($locality) === '' && self::withoutBlanks($locality) !== '';
+    }
+
+    /**
+     * Whether an address can match the area at all.
+     */
+    public static function isUsable(DeliveryAreaEntity $area): bool
+    {
+        foreach ($area->getPostalCodes() as $entry) {
+            if (self::normalizePostalCode($entry['postalCode']) !== '' && !self::isUnusableLocality($entry['locality'] ?? '')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static function normalizePostalCode(string $postalCode): string
     {
-        return mb_strtoupper((string) preg_replace('/[\s\p{Z}]+/u', '', $postalCode));
+        return mb_strtoupper(self::withoutBlanks($postalCode));
+    }
+
+    private static function withoutBlanks(string $text): string
+    {
+        return (string) preg_replace('/[\s\p{Z}]+/u', '', $text);
     }
 
     /**
@@ -74,8 +102,9 @@ final readonly class DeliveryAreaMatcher
         }
         foreach ($areas as $area) {
             foreach ($area->getPostalCodes() as $entry) {
-                if (self::normalizePostalCode($entry['postalCode']) === $postalCode) {
-                    yield [$area, self::normalizeLocality($entry['locality'] ?? '')];
+                $locality = $entry['locality'] ?? '';
+                if (self::normalizePostalCode($entry['postalCode']) === $postalCode && !self::isUnusableLocality($locality)) {
+                    yield [$area, self::normalizeLocality($locality)];
                 }
             }
         }
