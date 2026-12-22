@@ -217,6 +217,12 @@
             <tag name="shopware.cart.validator"/>
         </service>
 
+        <!-- Orders refused only by the validators above are answered with HTTP 400, not 500 -->
+        <service id="ShopBite\Checkout\Cart\Order\RefusedOrderPersister"
+                 decorates="Shopware\Core\Checkout\Cart\Order\OrderPersister">
+            <argument type="service" id=".inner"/>
+        </service>
+
         <service id="ShopBite\Checkout\Cart\Delivery\MinuteAwareDeliveryBuilder"
                  decorates="Shopware\Core\Checkout\Cart\Delivery\DeliveryBuilder">
             <argument type="service" id=".inner"/>

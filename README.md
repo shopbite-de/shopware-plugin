@@ -160,6 +160,8 @@ Cart errors (`errors.<key>`, `level` 20, `block` true; `message` is German for G
 | `shopbite-delivery-area-outside` | `postalCode`, `locality` |
 | `shopbite-delivery-area-minimum` | `areaId`, `areaName`, `postalCode`, `locality`, `minimumOrderValue`, `goodsValue`, `missingAmount` |
 
+An order that only these errors or the ordering window's (`shopbite-ordering-*`) refuse is answered by `/store-api/checkout/order` with HTTP 400, code `CHECKOUT__CART_INVALID` and the keys in `detail` and `meta.parameters.errors`, and is logged as a notice. When a cart error of Shopware or another plugin blocks the order too, the answer is Shopware's own: same code, HTTP 500, logged as critical.
+
 `/store-api/shopbite/config` carries `deliveryAreas: {"enabled": bool, "areas": [...]}` (enabled = the areas are in effect). `POST` or `GET /store-api/shopbite/delivery-area` with `postalCode`, `locality?` (the city) and `countryId?` answers for an address, by the same rules as the cart:
 
 ```json
