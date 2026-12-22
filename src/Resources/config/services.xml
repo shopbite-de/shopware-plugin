@@ -19,6 +19,7 @@
         <service id="ShopBite\Config\SalesChannel\ShopBiteConfigRoute">
             <argument key="$systemConfigService" type="service" id="Shopware\Core\System\SystemConfig\SystemConfigService" />
             <argument key="$leadTimes" type="service" id="ShopBite\Fulfillment\ShippingMethodLeadTimes" />
+            <argument key="$deliveryAreas" type="service" id="ShopBite\DeliveryArea\DeliveryAreas" />
             <tag name="controller.service_arguments"/>
         </service>
 
@@ -189,6 +190,10 @@
         <service id="ShopBite\DeliveryArea\DeliveryAreas">
             <argument type="service" id="Shopware\Core\System\SystemConfig\SystemConfigService"/>
             <argument type="service" id="shopbite_delivery_area.repository"/>
+        </service>
+        <service id="ShopBite\DeliveryArea\SalesChannel\DeliveryAreaRoute">
+            <argument type="service" id="ShopBite\DeliveryArea\DeliveryAreas"/>
+            <tag name="controller.service_arguments"/>
         </service>
         <service id="ShopBite\DeliveryArea\DeliveryAreaBranchSubscriber">
             <argument type="service" id="ShopBite\Staff\BranchBinding"/>
