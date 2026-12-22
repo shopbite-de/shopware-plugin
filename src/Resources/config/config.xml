@@ -18,6 +18,20 @@
     </card>
 
     <card>
+        <title>Delivery areas</title>
+        <title lang="de-DE">Liefergebiete</title>
+
+        <input-field type="bool">
+            <name>deliveryAreasEnabled</name>
+            <label>Deliver only to the delivery areas</label>
+            <label lang="de-DE">Nur in die Liefergebiete liefern</label>
+            <helpText>On: only addresses in an active delivery area (Marketing > ShopBite > Delivery areas) can order delivery, with the minimum order value and the delivery fee of the area. Without an active area nothing changes. Pickup is never affected.</helpText>
+            <helpText lang="de-DE">An: Nur Adressen in einem aktiven Liefergebiet (Marketing > ShopBite > Liefergebiete) können Lieferung bestellen, mit Mindestbestellwert und Liefergebühr des Gebiets. Ohne aktives Gebiet ändert sich nichts. Abholung ist nie betroffen.</helpText>
+            <defaultValue>false</defaultValue>
+        </input-field>
+    </card>
+
+    <card>
         <title>Menu</title>
         <title lang="de-DE">Speisekarte</title>
 
