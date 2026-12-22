@@ -23,12 +23,6 @@ final class ShopBiteConfigStruct extends Struct
          * @var list<array{id: string, fulfillment: string, leadTimeMinutes: int}>
          */
         public readonly array $shippingMethods = [],
-        /**
-         * The delivery areas in effect; enabled is false without an active one, see DeliveryAreas.
-         *
-         * @var array{enabled: bool, areas: list<array{id: string, name: string, postalCodes: list<array{postalCode: string, locality: string|null}>, minimumOrderValue: float, deliveryFee: float}>}
-         */
-        public readonly array $deliveryAreas = ['enabled' => false, 'areas' => []],
     ) {
     }
 }

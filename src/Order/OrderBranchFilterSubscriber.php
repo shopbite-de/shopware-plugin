@@ -25,7 +25,7 @@ use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 final readonly class OrderBranchFilterSubscriber implements EventSubscriberInterface
 {
     /** Never a sales channel id: a user with an unreadable binding sees no orders. */
-    public const string NO_SALES_CHANNEL = '00000000000000000000000000000000';
+    private const string NO_SALES_CHANNEL = '00000000000000000000000000000000';
 
     /** @psalm-suppress PossiblyUnusedMethod Constructed by the container */
     public function __construct(private BranchBinding $branchBinding)

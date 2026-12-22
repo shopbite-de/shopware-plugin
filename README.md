@@ -16,9 +16,8 @@ The ShopBite plugin extends Shopware 6 with specialized features tailored for th
 - **Checkout Enhancements**:
     - Dish line items (`type: container`): the product as first child, extras as further product children. The plugin validates the structure (product children with product ids, at most 30) and sets label and product number from the products; the ingredients to leave out come from `payload.without` (at most 20 names of up to 100 characters) or the `-<ingredient>` parts of the label, and only options of the product's property group "Hauptzutaten" are kept. Dishes carry no receipt print type, so the printer prints their label.
     - Receipt print type processing for specialized fulfillment workflows.
-    - Ordering window: a cart validator blocks Store API orders while ordering is paused for the sales channel (`isCheckoutEnabled`), on holidays and when no opening interval of today ends after now plus the lead time of the cart's shipping method (orders for later today are allowed, intervals past midnight count). Time zone: the sales channel's business time zone (Shopware 6.7.13+), else Europe/Berlin. Cart error keys: `shopbite-ordering-paused`, `shopbite-ordering-holiday`, `shopbite-ordering-closed`.
+    - Ordering window: a cart validator blocks Store API orders while ordering is paused for the sales channel (`isCheckoutEnabled`), on holidays and when no opening interval of today ends after now plus the lead time of the cart's shipping method (orders for later today are allowed, intervals past midnight count). Time zone: the sales channel's business time zone (Shopware 6.7.13+), else Europe/Berlin. Cart error keys: `shopbite-ordering-paused`, `shopbite-ordering-holiday`, `shopbite-ordering-closed`. An order that only these errors refuse is answered by `/store-api/checkout/order` with HTTP 400, code `CHECKOUT__CART_INVALID` and the keys in `detail` and `meta.parameters.errors`, and is logged as a notice. When a cart error of Shopware or another plugin blocks the order too, the answer is Shopware's own: same code, HTTP 500, logged as critical.
 - **Delivery and pickup**: each shipping method carries its fulfillment (custom field) and lead time (its Shopware delivery time), see [Delivery and pickup](#delivery-and-pickup).
-- **Delivery areas**: deliver only to certain postal codes, with a minimum order value and a delivery fee per area, see [Delivery areas](#delivery-areas).
 - **Main variant**: `/store-api/product/{id}` names the main variant set for a product with variants in `extensions.shopbiteMainVariant` (`{"id": "<variant id>"}`, or `{"id": null}` when none is set or available), because Shopware answers with an arbitrary cheapest variant without saying so.
 - **Headless Optimized**: Designed from the ground up to work with the ShopBite Nuxt storefront and the Shopware Store API.
 
@@ -60,7 +59,7 @@ Install and update also create two ACL roles with fixed ids for the [ShopBite ba
 
 | Role | May |
 | --- | --- |
-| `ShopBite Management` | menu, prices, variants, extras and extras groups, sections, SEO, opening hours, delivery areas, orders (77 privileges) |
+| `ShopBite Management` | menu, prices, variants, extras and extras groups, sections, SEO, opening hours, orders (73 privileges) |
 | `ShopBite Personal` | today's orders, done/cancel, pausing online orders, lead times (16 privileges) |
 
 Ordering on/off and the lead times go through `GET/PATCH /api/_action/shopbite/settings/{salesChannelId}`, guarded by the plugin privileges `shopbite_settings:read` and `shopbite_settings:update`. Neither role has `system_config:*` rights. `GET /api/_action/shopbite/settings` lists all sales channels (`{"channels": {"<id>": <read>}}`). A read returns:
@@ -123,65 +122,6 @@ Shopware itself does not know the unit minute: without the plugin, every cart wi
 ```
 
 The storefront shows the earliest time per method from it, and the ordering window (see Key Features) checks the lead time of the shipping method selected in the cart. The backoffice changes the lead times through the settings route (see [Backoffice roles and accounts](#backoffice-roles-and-accounts)). The storefront caches the config route for 60 seconds and the backoffice purges it after saving settings, so changes show up within a minute at most.
-
-## Delivery areas
-
-A restaurant can limit delivery to areas, each with its own minimum order value and delivery fee. Areas are maintained per sales channel in the administration (*Marketing > ShopBite > Delivery areas*, German *Liefergebiete*):
-
-| Field | Meaning |
-| --- | --- |
-| Postal codes | the postal codes of the area, each with an optional city, for a postal code that is served only in part |
-| Minimum order value | value of the goods **after discounts and without shipping**; 0 = no minimum |
-| Delivery fee | replaces the price of the delivery method in this area; 0 = free |
-| Position | display order, and which area applies when several match |
-| Active | inactive areas count as not there |
-
-Both amounts are gross, in the shop's default currency (converted for other currencies). For customers with net or tax-free prices the goods are converted back to gross; because their unit prices are rounded net, the result can be a few cents off, more with larger quantities (10 x 1.00 at 7 % counts as 9.95).
-
-**Switch**: the plugin setting *Deliver only to the delivery areas* (`deliveryAreasEnabled`, per sales channel, off by default). **Off, or on without an active area, nothing changes**: delivery everywhere, no minimum, the delivery method's own price. So the switch can be turned on before the first area exists, and deactivating the last area opens delivery to everybody again.
-
-With the areas in effect, for a cart with a delivery method (fulfillment `delivery`) and a delivery address:
-
-- The fee of the area is the shipping cost, taxed like any shipping cost (tax setting of the shipping method; customers with net prices get the matching net amount, tax-free customers too, there by the average tax rate of the goods). It appears in cart, order and mails. The method's own prices and price rules do not apply; products with free shipping and shipping promotions do.
-- An address outside every area, or goods below the minimum, block the order with a cart error (see below). The cart itself can always be changed.
-
-Never affected: pickup, orders entered in the administration (no check; their shipping costs can be changed by hand) and existing orders. A guest **without an address** is not checked and sees the delivery method's own price: the area is unknown, and nobody can order without an address.
-
-Which area an address is in:
-
-- Postal codes are compared without blanks and case. Cities are compared as a whole, without case, accents and punctuation: `Müsterdorf` = `MUESTERDORF` = `Musterdorf`, but not `Musterstadt-Müsterdorf`. Abbreviations are not resolved (`St.` is not `Sankt`). A country prefix is part of the postal code: an address with `D-12345` is outside an area with `12345`, so the shop's address form should ask for the code only. Add a second row for another spelling.
-- An entry with the city of the address wins over an entry for the whole postal code. Among equals the area listed first wins (position, then name, then id).
-- Areas are in the **country of the sales channel** (its default country); the same postal code in another country is outside.
-
-Cart errors (`errors.<key>`, `level` 20, `block` true; `message` is German for German languages, else English):
-
-| Key | Parameters |
-| --- | --- |
-| `shopbite-delivery-area-outside` | `postalCode`, `locality` |
-| `shopbite-delivery-area-minimum` | `areaId`, `areaName`, `postalCode`, `locality`, `minimumOrderValue`, `goodsValue`, `missingAmount` |
-
-An order that only these errors or the ordering window's (`shopbite-ordering-*`) refuse is answered by `/store-api/checkout/order` with HTTP 400, code `CHECKOUT__CART_INVALID` and the keys in `detail` and `meta.parameters.errors`, and is logged as a notice. When a cart error of Shopware or another plugin blocks the order too, the answer is Shopware's own: same code, HTTP 500, logged as critical.
-
-`/store-api/shopbite/config` carries `deliveryAreas: {"enabled": bool, "areas": [...]}` (enabled = the areas are in effect). `POST` or `GET /store-api/shopbite/delivery-area` with `postalCode`, `locality?` (the city) and `countryId?` answers for an address, by the same rules as the cart:
-
-```json
-{
-  "enabled": true,
-  "served": true,
-  "localityRequired": false,
-  "area": {
-    "id": "<id>",
-    "name": "Town",
-    "postalCodes": [{"postalCode": "12345", "locality": null}],
-    "minimumOrderValue": 15,
-    "deliveryFee": 2.5
-  }
-}
-```
-
-`localityRequired: true` means that no locality was sent although an area names one for this postal code, so ask for the city. Without areas in effect every address is `served` with `area: null`. Shopware caches neither route.
-
-Admin API: entity `shopbite_delivery_area` (`/api/shopbite-delivery-area`), allowed for `ShopBite Management`; users bound to branches read and write only the areas of their branches (403 otherwise). Refused with 400: an area without postal codes, malformed entries, a postal code or city without letters or digits (`-`), negative amounts, `null` for a field with a default (leave it out instead). Users bound to branches cannot clone areas. Uninstalling without *keep user data* deletes the areas.
 
 ## Allergens and additives
 

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ShopBite\Checkout\Cart\Order;
 
-use ShopBite\Checkout\Cart\DeliveryArea\DeliveryAreaError;
 use ShopBite\Checkout\Cart\Ordering\OrderingClosedError;
 use Shopware\Core\Checkout\Cart\Cart;
 use Shopware\Core\Checkout\Cart\Error\Error;
@@ -41,6 +40,6 @@ final readonly class RefusedOrderPersister implements OrderPersisterInterface
         $blocking = $errors->filter(static fn (Error $error): bool => $error->blockOrder());
 
         return $blocking->count() > 0
-            && $blocking->filter(static fn (Error $error): bool => !$error instanceof OrderingClosedError && !$error instanceof DeliveryAreaError)->count() === 0;
+            && $blocking->filter(static fn (Error $error): bool => !$error instanceof OrderingClosedError)->count() === 0;
     }
 }
