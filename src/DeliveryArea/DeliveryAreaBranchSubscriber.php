@@ -16,12 +16,17 @@ use Shopware\Core\Framework\DataAbstractionLayer\Event\EntityWriteEvent;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Filter\EqualsAnyFilter;
 use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\InsertCommand;
 use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\WriteCommand;
+use Shopware\Core\Framework\Routing\KernelListenerPriorities;
+use Shopware\Core\PlatformRequest;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
+use Symfony\Component\HttpKernel\Event\ControllerEvent;
+use Symfony\Component\HttpKernel\KernelEvents;
 
 /**
  * Admin API users bound to branches (BranchBinding) read and write only the delivery areas of
  * these sales channels, as with the restaurant settings. No other entity has an association to
- * the areas, so nothing can reach them past the search events.
+ * the areas, so no association reaches them past the search events. Cloning does (it reads
+ * without events and writes in system scope), so bound users cannot clone areas at all.
  * Admins, integrations, unbound users and the system scope are unchanged.
  *
  * @psalm-api
@@ -42,6 +47,8 @@ final readonly class DeliveryAreaBranchSubscriber implements EventSubscriberInte
             EntitySearchedEvent::class => 'onSearch',
             BeforeEntityAggregationEvent::class => 'onSearch',
             EntityWriteEvent::class => 'onWrite',
+            // when the context is resolved, as in OrderBranchRouteSubscriber
+            KernelEvents::CONTROLLER => ['onController', KernelListenerPriorities::KERNEL_CONTROLLER_EVENT_SCOPE_VALIDATE_POST],
         ];
     }
 
@@ -76,6 +83,20 @@ final readonly class DeliveryAreaBranchSubscriber implements EventSubscriberInte
                     throw BranchAccessException::deliveryArea();
                 }
             }
+        }
+    }
+
+    public function onController(ControllerEvent $event): void
+    {
+        $attributes = $event->getRequest()->attributes;
+        if ($attributes->get('_route') !== 'api.clone'
+            || str_replace('-', '_', (string) $attributes->get('entity')) !== DeliveryAreaDefinition::ENTITY_NAME
+        ) {
+            return;
+        }
+        $context = $attributes->get(PlatformRequest::ATTRIBUTE_CONTEXT_OBJECT);
+        if ($context instanceof Context && $this->branches($context) !== null) {
+            throw BranchAccessException::deliveryAreaClone();
         }
     }
 

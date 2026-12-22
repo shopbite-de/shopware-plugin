@@ -43,4 +43,13 @@ final class BranchAccessException extends HttpException
             'This delivery area belongs to another branch.',
         );
     }
+
+    public static function deliveryAreaClone(): self
+    {
+        return new self(
+            Response::HTTP_FORBIDDEN,
+            self::ACCESS_DENIED,
+            'Users bound to a branch cannot clone delivery areas.',
+        );
+    }
 }
