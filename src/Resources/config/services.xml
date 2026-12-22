@@ -185,6 +185,13 @@
             <tag name="shopware.cart.validator"/>
         </service>
 
+        <!-- Delivery areas: fee, minimum order value and refused addresses per sales channel -->
+        <service id="ShopBite\DeliveryArea\DeliveryAreaBranchSubscriber">
+            <argument type="service" id="ShopBite\Staff\BranchBinding"/>
+            <argument type="service" id="Doctrine\DBAL\Connection"/>
+            <tag name="kernel.event_subscriber"/>
+        </service>
+
         <service id="ShopBite\Checkout\Cart\Delivery\MinuteAwareDeliveryBuilder"
                  decorates="Shopware\Core\Checkout\Cart\Delivery\DeliveryBuilder">
             <argument type="service" id=".inner"/>
