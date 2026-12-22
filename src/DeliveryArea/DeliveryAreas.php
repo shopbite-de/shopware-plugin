@@ -40,7 +40,8 @@ final readonly class DeliveryAreas
     }
 
     /**
-     * The active areas in the order of the Administration; empty while the switch is off.
+     * The active areas in the order of the Administration; empty while the switch is off. Areas
+     * without a usable postal code are left out: they must not refuse every delivery.
      */
     public function active(SalesChannelContext $context): DeliveryAreaCollection
     {
@@ -52,7 +53,8 @@ final readonly class DeliveryAreas
         $criteria->addFilter(new EqualsFilter('active', true));
         $criteria->addSorting(new FieldSorting('position'), new FieldSorting('name'), new FieldSorting('id'));
 
-        return $this->deliveryAreaRepository->search($criteria, $context->getContext())->getEntities();
+        return $this->deliveryAreaRepository->search($criteria, $context->getContext())->getEntities()
+            ->filter(DeliveryAreaMatcher::isUsable(...));
     }
 
     /**

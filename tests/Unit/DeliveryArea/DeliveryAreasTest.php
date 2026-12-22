@@ -42,6 +42,15 @@ class DeliveryAreasTest extends TestCase
         $this->assertSame([], $this->searches);
     }
 
+    public function testAreaWithoutUsablePostalCodesDoesNotPutTheFeatureIntoEffect(): void
+    {
+        $this->areas = [DeliveryAreaMatcherTest::area('empty', []), DeliveryAreaMatcherTest::area('odd', [['12345', '-']])];
+        $this->assertCount(0, $this->deliveryAreas()->active($this->context()));
+
+        $this->areas[] = DeliveryAreaMatcherTest::area('a', [['12345', null]]);
+        $this->assertSame(['a'], array_values($this->deliveryAreas()->active($this->context())->map(static fn (DeliveryAreaEntity $area): string => $area->getId())));
+    }
+
     public function testActiveAreasOfTheChannelInDisplayOrder(): void
     {
         $this->areas = [DeliveryAreaMatcherTest::area('a', [['12345', null]])];

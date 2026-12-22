@@ -37,6 +37,7 @@ class DeliveryAreaMatcherTest extends TestCase
         yield 'prefix only' => ['12345', '1234', false];
         yield 'address without code' => ['12345', ' ', false];
         yield 'empty entry never matches' => [' ', '', false];
+        yield 'country prefix is part of the code' => ['12345', 'D-12345', false];
         yield 'invalid UTF-8' => ['12345', "12345\xff", false];
     }
 
@@ -95,6 +96,27 @@ class DeliveryAreaMatcherTest extends TestCase
 
         $this->assertSame('a', DeliveryAreaMatcher::match($areas, '12345', 'Musterstadt')?->getId());
         $this->assertFalse(DeliveryAreaMatcher::dependsOnLocality($areas, '12345'));
+    }
+
+    public function testUnusableLocalityMatchesNothing(): void
+    {
+        foreach (['-', ' - ', '...', "\u{301}"] as $locality) {
+            $area = self::area('a', [['12345', $locality]]);
+            $areas = new DeliveryAreaCollection([$area]);
+
+            $this->assertNull(DeliveryAreaMatcher::match($areas, '12345', 'Musterstadt'));
+            $this->assertNull(DeliveryAreaMatcher::match($areas, '12345', $locality));
+            $this->assertNull(DeliveryAreaMatcher::match($areas, '12345', ''));
+            $this->assertFalse(DeliveryAreaMatcher::dependsOnLocality($areas, '12345'));
+            $this->assertFalse(DeliveryAreaMatcher::isUsable($area));
+        }
+    }
+
+    public function testAreaIsUsableWithOneUsableEntry(): void
+    {
+        $this->assertFalse(DeliveryAreaMatcher::isUsable(self::area('a', [])));
+        $this->assertFalse(DeliveryAreaMatcher::isUsable(self::area('a', [[' ', null]])));
+        $this->assertTrue(DeliveryAreaMatcher::isUsable(self::area('a', [['12345', '-'], ['12345', null]])));
     }
 
     public function testDependsOnLocality(): void

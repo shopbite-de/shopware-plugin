@@ -48,7 +48,7 @@ final class DeliveryAreaEntity extends Entity
     }
 
     /**
-     * Never negative: FloatField cannot refuse one in every supported Shopware version (not in 6.7.5).
+     * Never negative, also for rows written past DeliveryAreaWriteValidator (SQL).
      */
     public function getMinimumOrderValue(): float
     {
