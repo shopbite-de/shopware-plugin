@@ -16,6 +16,7 @@ use Shopware\Core\Checkout\Cart\Delivery\Struct\ShippingLocation;
 use Shopware\Core\Checkout\Cart\Price\Struct\CalculatedPrice;
 use Shopware\Core\Checkout\Cart\Price\Struct\CartPrice;
 use Shopware\Core\Checkout\Cart\Tax\Struct\CalculatedTaxCollection;
+use Shopware\Core\Checkout\Cart\Tax\Struct\TaxRule;
 use Shopware\Core\Checkout\Cart\Tax\Struct\TaxRuleCollection;
 use Shopware\Core\Checkout\Customer\Aggregate\CustomerAddress\CustomerAddressEntity;
 use Shopware\Core\Checkout\Shipping\ShippingMethodEntity;
@@ -91,6 +92,7 @@ trait DeliveryAreaFixtures
         $context->method('getCurrencyId')->willReturn(Defaults::CURRENCY);
         $context->method('getLanguageInfo')->willReturn(new LanguageInfo('language', $locale));
         $context->method('getTaxState')->willReturn($taxState);
+        $context->method('buildTaxRules')->willReturnCallback(static fn (string $taxId): TaxRuleCollection => new TaxRuleCollection([new TaxRule((float) $taxId)]));
         $context->method('getItemRounding')->willReturn(new CashRoundingConfig(2, 0.01, true));
         $context->method('getTotalRounding')->willReturn(new CashRoundingConfig(2, 0.01, true));
         $context->method('hasPermission')->willReturnCallback(static fn (string $permission): bool => $adminOrder && $permission === 'allowProductPriceOverwrites');

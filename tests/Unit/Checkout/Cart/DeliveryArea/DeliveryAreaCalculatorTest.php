@@ -9,6 +9,7 @@ use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\UsesClass;
 use PHPUnit\Framework\TestCase;
 use ShopBite\Checkout\Cart\DeliveryArea\DeliveryAreaCalculator;
+use ShopBite\Checkout\Cart\DeliveryArea\TaxRate;
 use ShopBite\DeliveryArea\DeliveryAreaCollection;
 use ShopBite\DeliveryArea\DeliveryAreaEntity;
 use ShopBite\DeliveryArea\DeliveryAreaMatcher;
@@ -52,6 +53,7 @@ use Shopware\Core\Framework\DataAbstractionLayer\Pricing\PriceCollection;
  * Runs Shopware's own calculators, so the amounts are those of a real cart.
  */
 #[CoversClass(DeliveryAreaCalculator::class)]
+#[CoversClass(TaxRate::class)]
 #[UsesClass(DeliveryAreas::class)]
 #[UsesClass(DeliveryAreaMatcher::class)]
 #[UsesClass(DeliveryAreaEntity::class)]
@@ -91,6 +93,18 @@ class DeliveryAreaCalculatorTest extends TestCase
 
         $this->assertSame(2.34, $costs->getTotalPrice());
         $this->assertSame(0.16, round($costs->getCalculatedTaxes()->getAmount(), 2));
+    }
+
+    public function testTaxFreeCustomersPayTheNetAmountOfTheGrossFee(): void
+    {
+        $costs = $this->shippingCosts($this->location('12345'), [$this->position(10.0, 7.0, CartPrice::TAX_STATE_FREE)], CartPrice::TAX_STATE_FREE);
+
+        $this->assertSame(2.34, $costs->getTotalPrice());
+        $this->assertCount(0, $costs->getCalculatedTaxes());
+
+        $mixed = [$this->position(10.0, 7.0, CartPrice::TAX_STATE_FREE), $this->position(10.0, 19.0, CartPrice::TAX_STATE_FREE)];
+        // 2.50 / 1.13
+        $this->assertSame(2.21, $this->shippingCosts($this->location('12345'), $mixed, CartPrice::TAX_STATE_FREE)->getTotalPrice());
     }
 
     public function testMixedTaxRatesAreSplitLikeAnyShippingCost(): void
@@ -179,13 +193,14 @@ class DeliveryAreaCalculatorTest extends TestCase
         return $delivery->getShippingCosts();
     }
 
-    private function position(float $price, float $taxRate): DeliveryPosition
+    private function position(float $price, float $taxRate, string $taxState = CartPrice::TAX_STATE_GROSS): DeliveryPosition
     {
         $item = new LineItem('item-' . $taxRate, LineItem::PRODUCT_LINE_ITEM_TYPE, null);
         $item->setDeliveryInformation(new DeliveryInformation(10, 0.0, false));
+        $item->setPayloadValue('taxId', (string) $taxRate);
         $calculated = $this->priceCalculator->calculate(
             new QuantityPriceDefinition($price, new TaxRuleCollection([new TaxRule($taxRate)])),
-            $this->context(),
+            $this->context($taxState),
         );
         $item->setPrice($calculated);
 
