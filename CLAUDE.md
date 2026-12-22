@@ -45,6 +45,16 @@ make activate-plugin # reinstall/reactivate after changing migrations or custom 
 
 The plugin name for `bin/console plugin:*` commands is `ShopBitePlugin`.
 
+## Dependency updates (Renovate)
+
+`renovate.json`, checked with `npx --package renovate -- renovate-config-validator --strict`:
+
+- `constraints.php` is the PHP that Renovate runs `composer update` with, equal to `php-version` in `.github/workflows/ci.yml`. Raise both together. Without it Renovate takes the newest PHP that `^8.4` allows, and once the locked `shopware/core` does not support that PHP, every lock file update fails ("your php version (8.6.1) does not satisfy that requirement"). Renovate must not raise it itself, so a rule disables that.
+- The ranges in `require` are the compatibility promise: with `in-range-only` Renovate changes only `composer.lock` and never proposes a version outside them, so raise or widen them by hand. The exception is a security fix that exists only outside the range. `require-dev` is not bumped either, because CI needs older dev tools for Shopware 6.7.5.1 (see Commands).
+- `shopware/core` gets no update PR and no security alert: Renovate cannot read its four-part versions. It moves only with the weekly `lockFileMaintenance`, like all transitive packages.
+- Renovate checks the release age of direct dependencies only; what Composer resolves itself can be younger than three days. Maintenance PRs therefore open as drafts.
+- CI resolves all dependencies anew and never installs `composer.lock`, so green checks say nothing about a lock file change: run `composer install && make check` on the branch.
+
 ## Architecture
 
 ### Feature-module layout
