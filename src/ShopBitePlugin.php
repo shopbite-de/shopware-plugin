@@ -9,6 +9,7 @@ use Override;
 
 use function Psl\Type\instance_of;
 
+use ShopBite\DeliveryArea\DeliveryAreaDefinition;
 use ShopBite\Fulfillment\MinuteDeliveryTimes;
 use ShopBite\Service\CustomFieldsInstaller;
 use ShopBite\Service\FoodLabelInstaller;
@@ -47,6 +48,7 @@ final class ShopBitePlugin extends Plugin
         }
 
         $this->getMinuteDeliveryTimes()->dropTable();
+        $this->dropDeliveryAreas();
         $this->getCustomFieldsInstaller()->uninstall($uninstallContext->getContext());
         $this->getOrderPrinterRoleInstaller()->uninstall($uninstallContext->getContext());
         $this->getStaffRoleInstaller()->uninstall($uninstallContext->getContext());
@@ -89,6 +91,17 @@ final class ShopBitePlugin extends Plugin
         $this->getOrderPrinterRoleInstaller()->update($updateContext->getContext());
         $this->getStaffRoleInstaller()->update($updateContext->getContext());
         $this->getFoodLabelInstaller()->update($updateContext->getContext());
+    }
+
+    /**
+     * @psalm-suppress PossiblyNullReference The container is set before any lifecycle method runs
+     */
+    private function dropDeliveryAreas(): void
+    {
+        $schema = instance_of(Connection::class)->coerce($this->container->get(Connection::class))->createSchemaManager();
+        if ($schema->tablesExist([DeliveryAreaDefinition::ENTITY_NAME])) {
+            $schema->dropTable(DeliveryAreaDefinition::ENTITY_NAME);
+        }
     }
 
     /**
