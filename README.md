@@ -136,7 +136,7 @@ A restaurant can limit delivery to areas, each with its own minimum order value 
 | Position | display order, and which area applies when several match |
 | Active | inactive areas count as not there |
 
-Both amounts are gross, in the shop's default currency (converted for other currencies). For customers with net or tax-free prices the goods are converted back to gross; because their unit prices are rounded net, the result can be a cent off.
+Both amounts are gross, in the shop's default currency (converted for other currencies). For customers with net or tax-free prices the goods are converted back to gross; because their unit prices are rounded net, the result can be a few cents off, more with larger quantities (10 x 1.00 at 7 % counts as 9.95).
 
 **Switch**: the plugin setting *Deliver only to the delivery areas* (`deliveryAreasEnabled`, per sales channel, off by default). **Off, or on without an active area, nothing changes**: delivery everywhere, no minimum, the delivery method's own price. So the switch can be turned on before the first area exists, and deactivating the last area opens delivery to everybody again.
 
@@ -179,7 +179,7 @@ Cart errors (`errors.<key>`, `level` 20, `block` true; `message` is German for G
 
 `localityRequired: true` means that no locality was sent although an area names one for this postal code, so ask for the city. Without areas in effect every address is `served` with `area: null`. Shopware caches neither route.
 
-Admin API: entity `shopbite_delivery_area` (`/api/shopbite-delivery-area`), allowed for `ShopBite Management`; users bound to branches read and write only the areas of their branches (403 otherwise). Refused with 400: an area without postal codes, a city without letters or digits (`-`), negative amounts. Users bound to branches cannot clone areas. Uninstalling without *keep user data* deletes the areas.
+Admin API: entity `shopbite_delivery_area` (`/api/shopbite-delivery-area`), allowed for `ShopBite Management`; users bound to branches read and write only the areas of their branches (403 otherwise). Refused with 400: an area without postal codes, malformed entries, a postal code or city without letters or digits (`-`), negative amounts, `null` for a field with a default (leave it out instead). Users bound to branches cannot clone areas. Uninstalling without *keep user data* deletes the areas.
 
 ## Allergens and additives
 
