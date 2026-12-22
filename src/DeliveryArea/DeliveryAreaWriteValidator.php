@@ -14,8 +14,8 @@ use Symfony\Component\Validator\ConstraintViolationList;
 
 /**
  * Refuses (400) delivery areas the field definitions let pass, but that nobody can mean: no
- * postal code, a locality without letters or digits, negative amounts. The shape of the postal
- * code entries is checked by PostalCodeField.
+ * postal code, malformed entries, postal codes and localities without letters or digits, negative
+ * amounts, null in a column with a default (else an SQL error).
  *
  * @psalm-api
  */
@@ -53,19 +53,29 @@ final readonly class DeliveryAreaWriteValidator implements EventSubscriberInterf
     {
         $payload = $command->getPayload();
         if ($command instanceof InsertCommand || \array_key_exists('postal_codes', $payload)) {
-            /** @var list<array{locality?: string|null}> $entries checked by PostalCodeField */
+            /** @var list<mixed> $entries encoded by the list field */
             $entries = json_decode((string) ($payload['postal_codes'] ?? '[]'), true);
             if ($entries === []) {
                 yield '/postalCodes' => 'A delivery area needs at least one postal code.';
             }
             foreach ($entries as $i => $entry) {
+                if (!DeliveryAreaMatcher::isEntry($entry)) {
+                    yield '/postalCodes/' . $i => 'An entry is an object with a string "postalCode" and an optional string "locality".';
+
+                    continue;
+                }
+                if (DeliveryAreaMatcher::isUnusablePostalCode($entry['postalCode'])) {
+                    yield '/postalCodes/' . $i . '/postalCode' => 'The postal code has no letters or digits.';
+                }
                 if (DeliveryAreaMatcher::isUnusableLocality($entry['locality'] ?? '')) {
                     yield '/postalCodes/' . $i . '/locality' => 'The locality has no letters or digits. Leave it out for the whole postal code.';
                 }
             }
         }
-        foreach (['minimum_order_value' => '/minimumOrderValue', 'delivery_fee' => '/deliveryFee'] as $column => $path) {
-            if (($payload[$column] ?? 0) < 0) {
+        foreach (['minimum_order_value' => '/minimumOrderValue', 'delivery_fee' => '/deliveryFee', 'active' => '/active', 'position' => '/position'] as $column => $path) {
+            if (\array_key_exists($column, $payload) && $payload[$column] === null) {
+                yield $path => 'This value must not be null. Leave it out for the default.';
+            } elseif (\in_array($column, ['minimum_order_value', 'delivery_fee'], true) && ($payload[$column] ?? 0) < 0) {
                 yield $path => 'This value must not be negative.';
             }
         }

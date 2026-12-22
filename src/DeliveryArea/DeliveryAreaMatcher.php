@@ -65,18 +65,38 @@ final readonly class DeliveryAreaMatcher
         return self::normalizeLocality($locality) === '' && self::withoutBlanks($locality) !== '';
     }
 
+    public static function isUnusablePostalCode(string $postalCode): bool
+    {
+        return preg_match('/[\p{L}\p{N}]/u', $postalCode) !== 1;
+    }
+
+    /**
+     * An object with a string postalCode, a string or null locality and nothing else.
+     *
+     * @psalm-assert-if-true array{postalCode: string, locality?: string|null} $entry
+     */
+    public static function isEntry(mixed $entry): bool
+    {
+        return \is_array($entry)
+            && \is_string($entry['postalCode'] ?? null)
+            && \is_string($entry['locality'] ?? '')
+            && array_diff_key($entry, ['postalCode' => 1, 'locality' => 1]) === [];
+    }
+
+    /**
+     * @psalm-assert-if-true array{postalCode: string, locality?: string|null} $entry
+     */
+    public static function isUsableEntry(mixed $entry): bool
+    {
+        return self::isEntry($entry) && !self::isUnusablePostalCode($entry['postalCode']) && !self::isUnusableLocality($entry['locality'] ?? '');
+    }
+
     /**
      * Whether an address can match the area at all.
      */
     public static function isUsable(DeliveryAreaEntity $area): bool
     {
-        foreach ($area->getPostalCodes() as $entry) {
-            if (self::normalizePostalCode($entry['postalCode']) !== '' && !self::isUnusableLocality($entry['locality'] ?? '')) {
-                return true;
-            }
-        }
-
-        return false;
+        return $area->getPostalCodes() !== [];
     }
 
     private static function normalizePostalCode(string $postalCode): string
@@ -97,14 +117,10 @@ final readonly class DeliveryAreaMatcher
     private static function entries(DeliveryAreaCollection $areas, string $postalCode): iterable
     {
         $postalCode = self::normalizePostalCode($postalCode);
-        if ($postalCode === '') {
-            return;
-        }
         foreach ($areas as $area) {
             foreach ($area->getPostalCodes() as $entry) {
-                $locality = $entry['locality'] ?? '';
-                if (self::normalizePostalCode($entry['postalCode']) === $postalCode && !self::isUnusableLocality($locality)) {
-                    yield [$area, self::normalizeLocality($locality)];
+                if (self::normalizePostalCode($entry['postalCode']) === $postalCode) {
+                    yield [$area, self::normalizeLocality($entry['locality'] ?? '')];
                 }
             }
         }

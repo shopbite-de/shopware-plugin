@@ -23,7 +23,7 @@ final class DeliveryAreaEntity extends Entity
 
     protected int $position;
 
-    /** @var list<array{postalCode: string, locality?: string|null}> */
+    /** @var array<array-key, mixed> as stored */
     protected array $postalCodes;
 
     protected float $minimumOrderValue;
@@ -40,11 +40,13 @@ final class DeliveryAreaEntity extends Entity
     }
 
     /**
+     * Only the entries an address can match, whatever is stored.
+     *
      * @return list<array{postalCode: string, locality?: string|null}>
      */
     public function getPostalCodes(): array
     {
-        return $this->postalCodes;
+        return array_values(array_filter($this->postalCodes, DeliveryAreaMatcher::isUsableEntry(...)));
     }
 
     /**
