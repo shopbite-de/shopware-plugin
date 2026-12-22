@@ -29,9 +29,11 @@ use Shopware\Core\System\SalesChannel\SalesChannelContext;
  *
  * Shopware calculates it: for the duration of the core calculation the fee is the only price of
  * the shipping method, so taxes, rounding, currency, free products and later shipping discounts
- * work as with any shipping price. The fee is entered gross; for net prices the matching net
- * amount follows from the tax rules the core calculation chose for this delivery. Tax-free
- * customers have no such rules, there it follows from the average tax rate of the goods.
+ * work as with any shipping price. The fee is entered gross; the matching net amount follows from
+ * the tax rules the core calculation chose for this delivery. Tax-free customers have no such
+ * rules, there it follows from the average tax rate of the goods. The price carries both amounts,
+ * because the customer group decides which one Shopware 6.7.17 and newer start from: they can
+ * derive gross prices from the net amount and net prices from the gross amount.
  *
  * Unchanged: deliveries without an area (see DeliveryAreas), shipping costs entered by hand in
  * the administration and the recalculation of existing orders.
@@ -57,14 +59,15 @@ final class DeliveryAreaCalculator extends DeliveryCalculator
                 continue;
             }
 
-            $this->calculateWithPrice($fee, $data, $cart, $delivery, $context);
-            if ($context->getTaxState() !== CartPrice::TAX_STATE_GROSS) {
-                $rate = $context->getTaxState() === CartPrice::TAX_STATE_FREE
-                    ? TaxRate::ofTaxFreeGoods($delivery->getPositions()->getLineItems(), $context)
-                    : TaxRate::ofRules($delivery->getShippingCosts()->getTaxRules());
-                $delivery->setShippingCosts(new CalculatedPrice(0, 0, new CalculatedTaxCollection(), new TaxRuleCollection()));
-                $this->calculateWithPrice($fee / (1.0 + $rate), $data, $cart, $delivery, $context);
-            }
+            $this->calculateWithPrice($fee, $fee, $data, $cart, $delivery, $context);
+            $rules = $delivery->getShippingCosts()->getTaxRules();
+            $rate = match ($context->getTaxState()) {
+                CartPrice::TAX_STATE_GROSS => TaxRate::ofGrossRules($rules),
+                CartPrice::TAX_STATE_FREE => TaxRate::ofTaxFreeGoods($delivery->getPositions()->getLineItems(), $context),
+                default => TaxRate::ofRules($rules),
+            };
+            $delivery->setShippingCosts(new CalculatedPrice(0, 0, new CalculatedTaxCollection(), new TaxRuleCollection()));
+            $this->calculateWithPrice($fee, $fee / (1.0 + $rate), $data, $cart, $delivery, $context);
         }
     }
 
@@ -78,12 +81,12 @@ final class DeliveryAreaCalculator extends DeliveryCalculator
             || $delivery->getShippingCosts()->getUnitPrice() > 0;
     }
 
-    private function calculateWithPrice(float $amount, CartDataCollection $data, Cart $cart, Delivery $delivery, SalesChannelContext $context): void
+    private function calculateWithPrice(float $gross, float $net, CartDataCollection $data, Cart $cart, Delivery $delivery, SalesChannelContext $context): void
     {
         $price = new ShippingMethodPriceEntity();
         $price->setId(Uuid::randomHex());
         $price->setCalculation(DeliveryCalculator::CALCULATION_BY_LINE_ITEM_COUNT);
-        $price->setCurrencyPrice(new PriceCollection([new Price(Defaults::CURRENCY, $amount, $amount, false)]));
+        $price->setCurrencyPrice(new PriceCollection([new Price(Defaults::CURRENCY, $net, $gross, false)]));
 
         $key = DeliveryProcessor::buildKey($delivery->getShippingMethod()->getId());
         $configured = $data->get($key);

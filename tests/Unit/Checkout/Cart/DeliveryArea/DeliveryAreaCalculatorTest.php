@@ -6,6 +6,7 @@ namespace ShopBite\Tests\Unit\Checkout\Cart\DeliveryArea;
 
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\UsesClass;
 use PHPUnit\Framework\TestCase;
 use ShopBite\Checkout\Cart\DeliveryArea\DeliveryAreaCalculator;
@@ -34,6 +35,7 @@ use Shopware\Core\Checkout\Cart\LineItem\LineItem;
 use Shopware\Core\Checkout\Cart\Price\CashRounding;
 use Shopware\Core\Checkout\Cart\Price\GrossPriceCalculator;
 use Shopware\Core\Checkout\Cart\Price\NetPriceCalculator;
+use Shopware\Core\Checkout\Cart\Price\PriceSelector;
 use Shopware\Core\Checkout\Cart\Price\QuantityPriceCalculator;
 use Shopware\Core\Checkout\Cart\Price\Struct\CalculatedPrice;
 use Shopware\Core\Checkout\Cart\Price\Struct\CartPrice;
@@ -48,6 +50,8 @@ use Shopware\Core\Checkout\Shipping\Aggregate\ShippingMethodPrice\ShippingMethod
 use Shopware\Core\Defaults;
 use Shopware\Core\Framework\DataAbstractionLayer\Pricing\Price;
 use Shopware\Core\Framework\DataAbstractionLayer\Pricing\PriceCollection;
+use Shopware\Core\Framework\Extensions\ExtensionDispatcher;
+use Symfony\Component\EventDispatcher\EventDispatcher;
 
 /**
  * Runs Shopware's own calculators, so the amounts are those of a real cart.
@@ -131,6 +135,49 @@ class DeliveryAreaCalculatorTest extends TestCase
         $this->assertSame(5.0, $this->shippingCosts($this->location('12345'), currencyFactor: 2.0)->getTotalPrice());
     }
 
+    /**
+     * Since Shopware 6.7.17 a customer group can show gross prices derived from the stored net
+     * prices and the other way round. The fee is gross for them, too.
+     *
+     * @param list<float> $rates
+     */
+    #[DataProvider('derivedPrices')]
+    public function testFeeStaysTheSameForGroupsWithDerivedPrices(string $taxState, string $priceBasis, array $rates, float $currencyFactor, float $expected): void
+    {
+        $costs = $this->shippingCosts(
+            $this->location('12345'),
+            array_map(fn (float $rate): DeliveryPosition => $this->position(10.0, $rate, $taxState), $rates),
+            $taxState,
+            currencyFactor: $currencyFactor,
+            priceBasis: $priceBasis,
+        );
+
+        $this->assertSame($expected, $costs->getTotalPrice());
+        $this->assertEqualsCanonicalizing($rates, $this->rates($costs));
+    }
+
+    /**
+     * @return iterable<string, array{string, string, list<float>, float, float}>
+     */
+    public static function derivedPrices(): iterable
+    {
+        yield 'gross from net' => [CartPrice::TAX_STATE_GROSS, 'net', [7.0], 1.0, 2.5];
+        yield 'gross from net, mixed tax rates' => [CartPrice::TAX_STATE_GROSS, 'net', [7.0, 19.0], 1.0, 2.5];
+        yield 'gross from net, other currency' => [CartPrice::TAX_STATE_GROSS, 'net', [7.0], 2.0, 5.0];
+        yield 'net from gross' => [CartPrice::TAX_STATE_NET, 'gross', [7.0], 1.0, 2.34];
+        yield 'net from gross, mixed tax rates' => [CartPrice::TAX_STATE_NET, 'gross', [7.0, 19.0], 1.0, 2.21];
+        yield 'net from gross, other currency' => [CartPrice::TAX_STATE_NET, 'gross', [7.0], 2.0, 4.67];
+    }
+
+    public function testProductsWithFreeDeliveryStayFree(): void
+    {
+        foreach ([CartPrice::TAX_STATE_GROSS, CartPrice::TAX_STATE_NET, CartPrice::TAX_STATE_FREE] as $taxState) {
+            $positions = [$this->position(10.0, 7.0, $taxState, freeDelivery: true)];
+
+            $this->assertSame(0.0, $this->shippingCosts($this->location('12345'), $positions, $taxState)->getTotalPrice(), $taxState);
+        }
+    }
+
     public function testPriceOfTheMethodAppliesWithoutAnArea(): void
     {
         $this->assertSame(self::METHOD_PRICE, $this->shippingCosts($this->location('99999'))->getTotalPrice());
@@ -172,6 +219,7 @@ class DeliveryAreaCalculatorTest extends TestCase
         string $fulfillment = 'delivery',
         float $currencyFactor = 1.0,
         ?Cart $cart = null,
+        ?string $priceBasis = null,
     ): CalculatedPrice {
         $delivery = $this->delivery($location, $fulfillment, new DeliveryPositionCollection($positions ?? [$this->position(10.0, 7.0)]));
         $method = clone $delivery->getShippingMethod();
@@ -184,19 +232,32 @@ class DeliveryAreaCalculatorTest extends TestCase
         $data = new CartDataCollection([$key => $method]);
 
         new DeliveryAreaCalculator(
-            new DeliveryCalculator($this->priceCalculator, new PercentageTaxRuleBuilder(), new CashRounding()),
+            $this->coreCalculator(),
             $this->deliveryAreas(),
-        )->calculate($data, $cart ?? new Cart('token'), new DeliveryCollection([$delivery]), $this->context($taxState, currencyFactor: $currencyFactor));
+        )->calculate($data, $cart ?? new Cart('token'), new DeliveryCollection([$delivery]), $this->context($taxState, currencyFactor: $currencyFactor, priceBasis: $priceBasis));
 
         $this->assertSame($method, $data->get($key), 'the shipping method keeps its own prices');
 
         return $delivery->getShippingCosts();
     }
 
-    private function position(float $price, float $taxRate, string $taxState = CartPrice::TAX_STATE_GROSS): DeliveryPosition
+    /**
+     * Shopware's calculator of the installed version: 6.7.17 and newer take a price selector.
+     */
+    private function coreCalculator(): DeliveryCalculator
+    {
+        $arguments = [$this->priceCalculator, new PercentageTaxRuleBuilder(), new CashRounding()];
+        if (class_exists(PriceSelector::class)) {
+            $arguments[] = new PriceSelector(new TaxCalculator(), new ExtensionDispatcher(new EventDispatcher()));
+        }
+
+        return new DeliveryCalculator(...$arguments);
+    }
+
+    private function position(float $price, float $taxRate, string $taxState = CartPrice::TAX_STATE_GROSS, bool $freeDelivery = false): DeliveryPosition
     {
         $item = new LineItem('item-' . $taxRate, LineItem::PRODUCT_LINE_ITEM_TYPE, null);
-        $item->setDeliveryInformation(new DeliveryInformation(10, 0.0, false));
+        $item->setDeliveryInformation(new DeliveryInformation(10, 0.0, $freeDelivery));
         $item->setPayloadValue('taxId', (string) $taxRate);
         $calculated = $this->priceCalculator->calculate(
             new QuantityPriceDefinition($price, new TaxRuleCollection([new TaxRule($taxRate)])),

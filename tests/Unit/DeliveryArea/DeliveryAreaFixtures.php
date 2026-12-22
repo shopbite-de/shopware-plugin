@@ -19,6 +19,7 @@ use Shopware\Core\Checkout\Cart\Tax\Struct\CalculatedTaxCollection;
 use Shopware\Core\Checkout\Cart\Tax\Struct\TaxRule;
 use Shopware\Core\Checkout\Cart\Tax\Struct\TaxRuleCollection;
 use Shopware\Core\Checkout\Customer\Aggregate\CustomerAddress\CustomerAddressEntity;
+use Shopware\Core\Checkout\Customer\Aggregate\CustomerGroup\CustomerGroupEntity;
 use Shopware\Core\Checkout\Shipping\ShippingMethodEntity;
 use Shopware\Core\Defaults;
 use Shopware\Core\Framework\Api\Context\ContextSource;
@@ -77,18 +78,26 @@ trait DeliveryAreaFixtures
         float $currencyFactor = 1.0,
         ContextSource $source = new SalesChannelApiSource(self::CHANNEL),
         bool $adminOrder = false,
+        ?string $priceBasis = null,
     ): SalesChannelContext {
         $salesChannel = new SalesChannelEntity();
         $salesChannel->setId(self::CHANNEL);
         $salesChannel->setCountryId(self::HOME);
         $currency = new CurrencyEntity();
         $currency->setIsoCode('EUR');
+        $customerGroup = new CustomerGroupEntity();
+        $customerGroup->setDisplayGross($taxState === CartPrice::TAX_STATE_GROSS);
+        // Shopware 6.7.17 and newer: the stored price from which the group's prices are derived
+        if ($priceBasis !== null && method_exists($customerGroup, 'setPriceBasis')) {
+            $customerGroup->setPriceBasis($priceBasis);
+        }
 
         $context = $this->createStub(SalesChannelContext::class);
         $context->method('getSalesChannelId')->willReturn(self::CHANNEL);
         $context->method('getSalesChannel')->willReturn($salesChannel);
         $context->method('getContext')->willReturn(new Context($source, [], Defaults::CURRENCY, [Defaults::LANGUAGE_SYSTEM], Defaults::LIVE_VERSION, $currencyFactor));
         $context->method('getCurrency')->willReturn($currency);
+        $context->method('getCurrentCustomerGroup')->willReturn($customerGroup);
         $context->method('getCurrencyId')->willReturn(Defaults::CURRENCY);
         $context->method('getLanguageInfo')->willReturn(new LanguageInfo('language', $locale));
         $context->method('getTaxState')->willReturn($taxState);
