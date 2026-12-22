@@ -186,6 +186,10 @@
         </service>
 
         <!-- Delivery areas: fee, minimum order value and refused addresses per sales channel -->
+        <service id="ShopBite\DeliveryArea\DeliveryAreas">
+            <argument type="service" id="Shopware\Core\System\SystemConfig\SystemConfigService"/>
+            <argument type="service" id="shopbite_delivery_area.repository"/>
+        </service>
         <service id="ShopBite\DeliveryArea\DeliveryAreaBranchSubscriber">
             <argument type="service" id="ShopBite\Staff\BranchBinding"/>
             <argument type="service" id="Doctrine\DBAL\Connection"/>
