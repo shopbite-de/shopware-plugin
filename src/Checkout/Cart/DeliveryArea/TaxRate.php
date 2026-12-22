@@ -13,6 +13,9 @@ use Shopware\Core\System\SalesChannel\SalesChannelContext;
  */
 final readonly class TaxRate
 {
+    /**
+     * Rules of net prices: their percentages are shares of the net amount.
+     */
     public static function ofRules(TaxRuleCollection $rules): float
     {
         $rate = 0.0;
@@ -21,6 +24,19 @@ final readonly class TaxRate
         }
 
         return $rate;
+    }
+
+    /**
+     * Rules of gross prices: their percentages are shares of the gross amount.
+     */
+    public static function ofGrossRules(TaxRuleCollection $rules): float
+    {
+        $containedTax = 0.0;
+        foreach ($rules as $rule) {
+            $containedTax += $rule->getPercentage() / 100.0 * $rule->getTaxRate() / (100.0 + $rule->getTaxRate());
+        }
+
+        return 1.0 / (1.0 - $containedTax) - 1.0;
     }
 
     /**
