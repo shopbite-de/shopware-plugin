@@ -44,22 +44,24 @@ final readonly class DeliveryAreaValidator implements CartValidatorInterface
         }
         $error = $destination->area === null
             ? DeliveryAreaError::outside($destination, $context)
-            : DeliveryAreaError::belowMinimum($destination, self::goodsValue($cart), $context);
+            : DeliveryAreaError::belowMinimum($destination, self::goodsValue($cart, $context), $context);
         if ($error !== null) {
             $errors->add($error);
         }
     }
 
     /**
-     * The goods after discounts and without shipping, gross also for customers with net prices,
-     * because the restaurant enters the minimum gross.
+     * The goods after discounts and without shipping, gross also for customers with net prices or
+     * without taxes, because the restaurant enters the minimum gross.
      */
-    private static function goodsValue(Cart $cart): float
+    private static function goodsValue(Cart $cart, SalesChannelContext $context): float
     {
-        $price = $cart->getPrice();
+        $value = $cart->getPrice()->getPositionPrice();
 
-        return $price->getPositionPrice() + ($price->getTaxStatus() === CartPrice::TAX_STATE_NET
-            ? $cart->getLineItems()->getPrices()->getCalculatedTaxes()->getAmount()
-            : 0.0);
+        return match ($cart->getPrice()->getTaxStatus()) {
+            CartPrice::TAX_STATE_NET => $value + $cart->getLineItems()->getPrices()->getCalculatedTaxes()->getAmount(),
+            CartPrice::TAX_STATE_FREE => $value * (1.0 + TaxRate::ofTaxFreeGoods($cart->getLineItems(), $context)),
+            default => $value,
+        };
     }
 }

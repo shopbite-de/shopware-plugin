@@ -30,7 +30,8 @@ use Shopware\Core\System\SalesChannel\SalesChannelContext;
  * Shopware calculates it: for the duration of the core calculation the fee is the only price of
  * the shipping method, so taxes, rounding, currency, free products and later shipping discounts
  * work as with any shipping price. The fee is entered gross; for net prices the matching net
- * amount follows from the tax rules the core calculation chose for this delivery.
+ * amount follows from the tax rules the core calculation chose for this delivery. Tax-free
+ * customers have no such rules, there it follows from the average tax rate of the goods.
  *
  * Unchanged: deliveries without an area (see DeliveryAreas), shipping costs entered by hand in
  * the administration and the recalculation of existing orders.
@@ -58,9 +59,11 @@ final class DeliveryAreaCalculator extends DeliveryCalculator
 
             $this->calculateWithPrice($fee, $data, $cart, $delivery, $context);
             if ($context->getTaxState() !== CartPrice::TAX_STATE_GROSS) {
-                $net = $fee / (1.0 + self::taxRate($delivery->getShippingCosts()->getTaxRules()));
+                $rate = $context->getTaxState() === CartPrice::TAX_STATE_FREE
+                    ? TaxRate::ofTaxFreeGoods($delivery->getPositions()->getLineItems(), $context)
+                    : TaxRate::ofRules($delivery->getShippingCosts()->getTaxRules());
                 $delivery->setShippingCosts(new CalculatedPrice(0, 0, new CalculatedTaxCollection(), new TaxRuleCollection()));
-                $this->calculateWithPrice($net, $data, $cart, $delivery, $context);
+                $this->calculateWithPrice($fee / (1.0 + $rate), $data, $cart, $delivery, $context);
             }
         }
     }
@@ -93,15 +96,5 @@ final class DeliveryAreaCalculator extends DeliveryCalculator
         } finally {
             $data->set($key, $configured);
         }
-    }
-
-    private static function taxRate(TaxRuleCollection $rules): float
-    {
-        $rate = 0.0;
-        foreach ($rules as $rule) {
-            $rate += $rule->getTaxRate() / 100.0 * $rule->getPercentage() / 100.0;
-        }
-
-        return $rate;
     }
 }
