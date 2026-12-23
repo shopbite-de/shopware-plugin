@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace ShopBite\Tests\Unit\Product\SalesChannel;
 
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ShopBite\Product\SalesChannel\MainVariantProductDetailRoute;
 use ShopBite\Product\SalesChannel\MainVariantStruct;
 use Shopware\Core\Content\Product\Aggregate\ProductVisibility\ProductVisibilityDefinition;
 use Shopware\Core\Content\Product\DataAbstractionLayer\VariantListingConfig;
+use Shopware\Core\Content\Product\ProductDefinition;
 use Shopware\Core\Content\Product\SalesChannel\AbstractProductCloseoutFilterFactory;
 use Shopware\Core\Content\Product\SalesChannel\Detail\AbstractProductDetailRoute;
 use Shopware\Core\Content\Product\SalesChannel\Detail\ProductDetailRouteResponse;
@@ -17,13 +19,27 @@ use Shopware\Core\Content\Product\SalesChannel\ProductAvailableFilter;
 use Shopware\Core\Content\Product\SalesChannel\ProductCloseoutFilter;
 use Shopware\Core\Content\Product\SalesChannel\SalesChannelProductEntity;
 use Shopware\Core\Framework\Context;
+use Shopware\Core\Framework\DataAbstractionLayer\DefinitionInstanceRegistry;
+use Shopware\Core\Framework\DataAbstractionLayer\EntityCollection;
+use Shopware\Core\Framework\DataAbstractionLayer\EntityRepository;
+use Shopware\Core\Framework\DataAbstractionLayer\Field\VariantListingConfigField;
+use Shopware\Core\Framework\DataAbstractionLayer\FieldSerializer\VariantListingConfigFieldSerializer;
+use Shopware\Core\Framework\DataAbstractionLayer\FieldVisibility;
+use Shopware\Core\Framework\DataAbstractionLayer\PartialEntity;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
+use Shopware\Core\Framework\DataAbstractionLayer\Search\EntitySearchResult;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Filter\EqualsFilter;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\IdSearchResult;
+use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\WriteCommandQueue;
+use Shopware\Core\Framework\DataAbstractionLayer\Write\DataStack\KeyValuePair;
+use Shopware\Core\Framework\DataAbstractionLayer\Write\EntityExistence;
+use Shopware\Core\Framework\DataAbstractionLayer\Write\WriteContext;
+use Shopware\Core\Framework\DataAbstractionLayer\Write\WriteParameterBag;
 use Shopware\Core\System\SalesChannel\Entity\SalesChannelRepository;
 use Shopware\Core\System\SalesChannel\SalesChannelContext;
 use Shopware\Core\System\SystemConfig\SystemConfigService;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\Validator\Validation;
 
 #[CoversClass(MainVariantProductDetailRoute::class)]
 #[CoversClass(MainVariantStruct::class)]
@@ -77,16 +93,86 @@ class MainVariantProductDetailRouteTest extends TestCase
         $this->assertContainsEquals(new ProductCloseoutFilter(), $criteria->getFilters());
     }
 
-    public function testNoMainVariantIsNullWithoutAQuery(): void
+    public function testNoConfigurationIsNullWithoutAQuery(): void
     {
-        $withoutConfig = $this->variant(self::VARIANT_ID, null);
-        $withoutConfig->setVariantListingConfig(null);
+        $product = $this->variant(self::VARIANT_ID, null);
+        $product->setVariantListingConfig(null);
 
-        foreach ([$this->variant(self::VARIANT_ID, null), $withoutConfig] as $product) {
-            $this->load($product, $this->repositoryWithoutQuery());
+        $this->load($product, $this->repositoryWithoutQuery());
 
-            $this->assertMainVariant(null, $product);
-        }
+        $this->assertMainVariant(null, $product);
+    }
+
+    /**
+     * @return iterable<string, array{array<string, mixed>|null}>
+     */
+    public static function ownConfigurationsWithoutAMainVariant(): iterable
+    {
+        yield 'null' => [null];
+        yield 'empty' => [[]];
+        yield 'displayParent only' => [['displayParent' => true]];
+    }
+
+    /**
+     * @param array<string, mixed>|null $written
+     */
+    #[DataProvider('ownConfigurationsWithoutAMainVariant')]
+    public function testMainVariantOfTheParentIsNamedForAnotherVariantWithItsOwnConfiguration(?array $written): void
+    {
+        $product = $this->variant(self::VARIANT_ID, null);
+        $product->setVariantListingConfig($this->storedByShopware($written));
+
+        $criteria = $this->load($product, $this->repositoryFinding(self::MAIN_ID), parents: $this->parentNaming(self::MAIN_ID));
+
+        $this->assertMainVariant(self::MAIN_ID, $product);
+        $this->assertEquals([
+            new EqualsFilter('product.parentId', self::PARENT_ID),
+            new ProductAvailableFilter(self::SALES_CHANNEL_ID, ProductVisibilityDefinition::VISIBILITY_LINK),
+        ], $criteria?->getFilters());
+    }
+
+    /**
+     * @param array<string, mixed>|null $written
+     */
+    #[DataProvider('ownConfigurationsWithoutAMainVariant')]
+    public function testMainVariantInTheAnswerIsNamedDespiteItsOwnConfiguration(?array $written): void
+    {
+        $product = $this->variant(self::MAIN_ID, null);
+        $product->setVariantListingConfig($this->storedByShopware($written));
+
+        $this->load($product, $this->repositoryWithoutQuery(), parents: $this->parentNaming(self::MAIN_ID));
+
+        $this->assertMainVariant(self::MAIN_ID, $product);
+    }
+
+    public function testUnavailableMainVariantOfTheParentIsNotNamedForAVariantWithItsOwnConfiguration(): void
+    {
+        $product = $this->variant(self::VARIANT_ID, null);
+
+        $criteria = $this->load($product, $this->repositoryFinding(null), hideCloseout: true, parents: $this->parentNaming(self::MAIN_ID));
+
+        $this->assertMainVariant(null, $product);
+        $this->assertContainsEquals(new ProductCloseoutFilter(), $criteria?->getFilters() ?? []);
+    }
+
+    public function testNoMainVariantOnTheParentIsNull(): void
+    {
+        $product = $this->variant(self::VARIANT_ID, null);
+
+        $this->load($product, $this->repositoryWithoutQuery(), parents: $this->parentNaming(null));
+
+        $this->assertMainVariant(null, $product);
+    }
+
+    public function testParentWithoutAMainVariantIsNotLoadedAgain(): void
+    {
+        $product = $this->product(self::PARENT_ID);
+        $product->setChildCount(2);
+        $product->setVariantListingConfig(new VariantListingConfig(true, null, null));
+
+        $this->load($product, $this->repositoryWithoutQuery());
+
+        $this->assertMainVariant(null, $product);
     }
 
     public function testParentInTheAnswerNamesTheMainVariant(): void
@@ -116,8 +202,12 @@ class MainVariantProductDetailRouteTest extends TestCase
     /**
      * @return Criteria|null the criteria of the lookup of the main variant
      */
-    private function load(SalesChannelProductEntity $product, SalesChannelRepository $repository, bool $hideCloseout = false): ?Criteria
-    {
+    private function load(
+        SalesChannelProductEntity $product,
+        SalesChannelRepository $repository,
+        bool $hideCloseout = false,
+        ?EntityRepository $parents = null,
+    ): ?Criteria {
         $request = new Request();
         $criteria = new Criteria();
         $context = $this->createStub(SalesChannelContext::class);
@@ -134,7 +224,7 @@ class MainVariantProductDetailRouteTest extends TestCase
         $closeout = $this->createStub(AbstractProductCloseoutFilterFactory::class);
         $closeout->method('create')->willReturn(new ProductCloseoutFilter());
 
-        $route = new MainVariantProductDetailRoute($inner, $repository, $config, $closeout);
+        $route = new MainVariantProductDetailRoute($inner, $repository, $config, $closeout, $parents ?? $this->parentsWithoutQuery());
 
         $this->assertSame($response, $route->load(self::PARENT_ID, $request, $context, $criteria));
 
@@ -170,6 +260,65 @@ class MainVariantProductDetailRouteTest extends TestCase
         $repository->expects($this->never())->method($this->anything());
 
         return $repository;
+    }
+
+    /**
+     * The parent is read once, with nothing but its listing configuration.
+     */
+    private function parentNaming(?string $mainVariantId): EntityRepository
+    {
+        $parent = new PartialEntity();
+        $parent->setUniqueIdentifier(self::PARENT_ID);
+        $parent->internalSetEntityData(ProductDefinition::ENTITY_NAME, new FieldVisibility([]));
+        $parent->set('variantListingConfig', new VariantListingConfig(null, $mainVariantId, null));
+
+        $repository = $this->createMock(EntityRepository::class);
+        $repository->expects($this->once())->method('search')->willReturnCallback(
+            function (Criteria $criteria, Context $context) use ($parent): EntitySearchResult {
+                $this->assertSame([self::PARENT_ID], $criteria->getIds());
+                $this->assertSame(['variantListingConfig'], $criteria->getFields());
+
+                return new EntitySearchResult(ProductDefinition::ENTITY_NAME, 1, new EntityCollection([$parent]), null, $criteria, $context);
+            }
+        );
+
+        return $repository;
+    }
+
+    private function parentsWithoutQuery(): EntityRepository
+    {
+        $repository = $this->createMock(EntityRepository::class);
+        $repository->expects($this->never())->method($this->anything());
+
+        return $repository;
+    }
+
+    /**
+     * What Shopware stores and reads back when a client writes this configuration on a variant.
+     *
+     * @param array<string, mixed>|null $written
+     */
+    private function storedByShopware(?array $written): VariantListingConfig
+    {
+        $definition = new ProductDefinition();
+        $field = new VariantListingConfigField('variant_listing_config', 'variantListingConfig');
+        $serializer = new VariantListingConfigFieldSerializer(
+            $this->createStub(DefinitionInstanceRegistry::class),
+            Validation::createValidator(),
+        );
+        $stored = iterator_to_array($serializer->encode(
+            $field,
+            new EntityExistence(ProductDefinition::ENTITY_NAME, [], true, false, false, []),
+            new KeyValuePair('variantListingConfig', $written, true),
+            new WriteParameterBag($definition, WriteContext::createFromContext(Context::createDefaultContext()), '', new WriteCommandQueue()),
+        ));
+
+        $config = $serializer->decode($field, $stored['variant_listing_config']);
+
+        // Not null: Shopware does not let the variant inherit the configuration of the parent
+        $this->assertInstanceOf(VariantListingConfig::class, $config);
+
+        return $config;
     }
 
     private function variant(string $id, ?string $mainVariantId): SalesChannelProductEntity
