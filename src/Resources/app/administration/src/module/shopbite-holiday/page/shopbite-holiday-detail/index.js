@@ -17,7 +17,9 @@ Component.register('shopbite-holiday-detail', {
     data() {
         return {
             holiday: null,
+            holidayId: null,
             salesChannels: null,
+            salesChannel: null,
             isLoading: false,
             processSuccess: false
         };
@@ -53,15 +55,8 @@ Component.register('shopbite-holiday-detail', {
         loadEntity() {
             this.isLoading = true;
             this.holidayRepository.get(this.holidayId).then((result) => {
-                this.salesChannels = new Shopware.Data.EntityCollection(
-                    '/sales-channel',
-                    'sales_channel',
-                    Shopware.Context.api,
-                    new Shopware.Data.Criteria()
-                );
-
                 return this.salesChannelRepository.get(result.salesChannelId).then((salesChannel) => {
-                    this.salesChannels.add(salesChannel);
+                    this.salesChannel = salesChannel;
 
                     // The datepickers run in UTC: show the days the holiday closes this sales channel.
                     result.start = toDay(result.start, salesChannel);
@@ -72,28 +67,55 @@ Component.register('shopbite-holiday-detail', {
             });
         },
 
-        onSave() {
-            this.isLoading = true;
+        onSalesChannelChange(id, salesChannel) {
+            this.holiday.salesChannelId = id;
+            this.salesChannel = salesChannel;
+        },
 
-            const promises = [];
+        /** The datepickers run in UTC: the picked day is the date part of their value. */
+        pickedDay(field) {
+            return this.holiday[field]?.slice(0, 10) ?? null;
+        },
 
-            this.salesChannels.forEach((salesChannel) => {
+        /** Sets the picked days on the holiday, as the sales channel counts them. */
+        setDays(holiday, salesChannel) {
+            ['start', 'end'].forEach((field) => {
+                const day = this.pickedDay(field);
+                holiday[field] = day && toInstant(day, salesChannel);
+            });
+
+            return holiday;
+        },
+
+        /** An existing holiday belongs to one sales channel, a new one is created for each selected one. */
+        holidaysToSave() {
+            if (this.holidayId) {
+                return [this.setDays(this.holiday, this.salesChannel)];
+            }
+
+            return this.salesChannels.map((salesChannel) => {
                 const holiday = this.holidayRepository.create();
                 Object.assign(holiday, this.holiday);
 
                 holiday.salesChannelId = salesChannel.id;
-                // The datepickers run in UTC: the picked day is the date part of their value.
-                holiday.start = holiday.start && toInstant(holiday.start.slice(0, 10), salesChannel);
-                holiday.end = holiday.end && toInstant(holiday.end.slice(0, 10), salesChannel);
+                delete holiday.id;
 
-                if (this.holidayId) {
-                    holiday.id = this.holidayId;
-                } else {
-                    delete holiday.id;
-                }
-
-                promises.push(this.holidayRepository.save(holiday));
+                return this.setDays(holiday, salesChannel);
             });
+        },
+
+        onSave() {
+            if (this.pickedDay('end') < this.pickedDay('start')) {
+                this.createNotificationError({
+                    title: this.$tc('shopbite-holiday.detail.errorTitle'),
+                    message: this.$tc('shopbite-holiday.detail.errorEndBeforeStart')
+                });
+                return;
+            }
+
+            this.isLoading = true;
+
+            const promises = this.holidaysToSave().map((holiday) => this.holidayRepository.save(holiday));
 
             if (promises.length === 0) {
                 this.isLoading = false;

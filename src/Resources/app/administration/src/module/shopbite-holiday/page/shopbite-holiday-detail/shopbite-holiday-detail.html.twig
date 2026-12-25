@@ -36,8 +36,17 @@
                     required
                 />
 
+                <sw-entity-single-select
+                    v-if="holiday && holidayId"
+                    :value="holiday.salesChannelId"
+                    entity="sales_channel"
+                    :label="$tc('shopbite-holiday.detail.labelSalesChannel')"
+                    required
+                    @update:value="onSalesChannelChange"
+                />
+
                 <sw-entity-multi-select
-                    v-if="holiday"
+                    v-else-if="holiday"
                     v-model:entityCollection="salesChannels"
                     entity="sales_channel"
                     :label="$tc('shopbite-holiday.detail.labelSalesChannel')"

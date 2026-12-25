@@ -33,6 +33,12 @@
             <tag name="controller.service_arguments"/>
         </service>
 
+        <!-- No holiday whose last day is before its first day, whoever writes it -->
+        <service id="ShopBite\Holiday\HolidayPeriodValidator">
+            <argument type="service" id="Doctrine\DBAL\Connection"/>
+            <tag name="kernel.event_subscriber"/>
+        </service>
+
         <service id="ShopBite\MultiChannelGroup\SalesChannel\MultiChannelGroupRoute">
             <argument type="service" id="shopbite_multi_channel_group.repository"/>
             <tag name="controller.service_arguments"/>
