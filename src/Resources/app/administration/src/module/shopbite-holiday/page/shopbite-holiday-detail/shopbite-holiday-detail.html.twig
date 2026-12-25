@@ -21,7 +21,8 @@
                 <sw-datepicker
                     v-if="holiday"
                     v-model:value="holiday.start"
-                    dateType="datetime"
+                    dateType="date"
+                    timeZone="UTC"
                     :label="$tc('shopbite-holiday.detail.labelStart')"
                     required
                 />
@@ -29,7 +30,8 @@
                 <sw-datepicker
                     v-if="holiday"
                     v-model:value="holiday.end"
-                    dateType="datetime"
+                    dateType="date"
+                    timeZone="UTC"
                     :label="$tc('shopbite-holiday.detail.labelEnd')"
                     required
                 />

@@ -17,8 +17,8 @@
             "titleSaveSuccess": "Holiday saved",
             "messageSaveSuccess": "The holiday has been saved successfully.",
             "cardGeneral": "General Information",
-            "labelStart": "Start Date & Time",
-            "labelEnd": "End Date & Time",
+            "labelStart": "First closed day",
+            "labelEnd": "Last closed day",
             "labelSalesChannel": "Sales Channel"
         }
     }

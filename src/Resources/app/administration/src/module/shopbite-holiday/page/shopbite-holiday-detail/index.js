@@ -1,4 +1,5 @@
 import template from './shopbite-holiday-detail.html.twig';
+import { toDay, toInstant } from '../../holiday-days.js';
 
 const { Component, Mixin } = Shopware;
 
@@ -52,7 +53,6 @@ Component.register('shopbite-holiday-detail', {
         loadEntity() {
             this.isLoading = true;
             this.holidayRepository.get(this.holidayId).then((result) => {
-                this.holiday = result;
                 this.salesChannels = new Shopware.Data.EntityCollection(
                     '/sales-channel',
                     'sales_channel',
@@ -60,13 +60,15 @@ Component.register('shopbite-holiday-detail', {
                     new Shopware.Data.Criteria()
                 );
 
-                if (this.holiday.salesChannelId) {
-                    this.salesChannelRepository.get(this.holiday.salesChannelId).then((salesChannel) => {
-                        this.salesChannels.add(salesChannel);
-                    });
-                }
+                return this.salesChannelRepository.get(result.salesChannelId).then((salesChannel) => {
+                    this.salesChannels.add(salesChannel);
 
-                this.isLoading = false;
+                    // The datepickers run in UTC: show the days the holiday closes this sales channel.
+                    result.start = toDay(result.start, salesChannel);
+                    result.end = toDay(result.end, salesChannel);
+                    this.holiday = result;
+                    this.isLoading = false;
+                });
             });
         },
 
@@ -80,6 +82,9 @@ Component.register('shopbite-holiday-detail', {
                 Object.assign(holiday, this.holiday);
 
                 holiday.salesChannelId = salesChannel.id;
+                // The datepickers run in UTC: the picked day is the date part of their value.
+                holiday.start = holiday.start && toInstant(holiday.start.slice(0, 10), salesChannel);
+                holiday.end = holiday.end && toInstant(holiday.end.slice(0, 10), salesChannel);
 
                 if (this.holidayId) {
                     holiday.id = this.holidayId;

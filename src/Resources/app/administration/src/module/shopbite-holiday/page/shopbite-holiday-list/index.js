@@ -1,4 +1,5 @@
 import template from './shopbite-holiday-list.html.twig';
+import { shopTimeZone } from '../../holiday-days.js';
 
 const { Component, Mixin } = Shopware;
 const { Criteria } = Shopware.Data;
@@ -74,15 +75,15 @@ Component.register('shopbite-holiday-list', {
             });
         },
 
-        formatDate(dateString) {
+        formatDate(dateString, salesChannel) {
             if (!dateString) return '-';
-            const date = new Date(dateString);
-            return date.toLocaleString('de-DE', {
-                year: 'numeric',
+
+            return Shopware.Utils.format.date(dateString, {
+                timeZone: shopTimeZone(salesChannel),
                 month: '2-digit',
                 day: '2-digit',
-                hour: '2-digit',
-                minute: '2-digit'
+                hour: undefined,
+                minute: undefined
             });
         }
     }
