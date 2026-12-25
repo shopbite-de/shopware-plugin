@@ -6,7 +6,7 @@
 // picker keeps some time of day.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { goTo, loaded, moduleUrl, mount as mountPage, settled, user, wait } from './administration.mjs';
+import { goTo, loaded, moduleUrl, mount as mountPage, refusal, settled, user, wait } from './administration.mjs';
 
 const MODULE = moduleUrl('shopbite-holiday');
 await import(new URL('page/shopbite-holiday-detail/index.js', MODULE));
@@ -126,6 +126,20 @@ for (const [locale, error] of [
     });
 }
 
+test('a holiday the server refuses because it ends before it starts says so in the form', async () => {
+    user.locale = 'de-DE';
+    const stored = { id: 'old', start: '2026-12-24T12:00:00.000+00:00', end: '2026-12-26T12:00:00.000+00:00', salesChannelId: 'channel' };
+    const vm = await mount('detail', { channels: [channel(null)], stored, id: 'old' });
+    vm.server.answer = () => refusal(400, 'SHOPBITE__HOLIDAY_ENDS_BEFORE_START');
+
+    pick(vm, 'end', '2026-12-25', '00:00');
+    vm.onSave();
+    await settled();
+
+    assert.deepEqual(vm.errors, ['Feiertag nicht gespeichert: Der letzte Schließtag liegt vor dem ersten.']);
+    assert.deepEqual([vm.saved, vm.visited, vm.isLoading], [[], [], false]);
+});
+
 test('a holiday of one day is saved, whatever the time of day in the datepickers', async () => {
     const vm = await mount('detail', { channels: [channel(null)] });
 
@@ -219,7 +233,8 @@ test('the create address after an existing holiday shows an empty form for new h
     vm.onSave();
     await settled();
     assert.deepEqual(vm.errors, []);
-    assert.deepEqual(vm.saved.map(({ id, salesChannelId }) => [id, salesChannelId]), [[undefined, 'channel'], [undefined, 'other']]);
+    assert.deepEqual(vm.saved.map(({ salesChannelId }) => salesChannelId), ['channel', 'other']);
+    assert.deepEqual(vm.server.rows.get('a'), christmas);
 });
 
 test('the list leads to the edit page of a holiday: menu entry and linked first day', async () => {

@@ -18,7 +18,8 @@
             "labelClosingTime": "Closing time",
             "buttonSave": "Save",
             "buttonCancel": "Cancel",
-            "errorTitle": "Error"
+            "errorTitle": "Business hour not saved",
+            "errorNotFound": "This business hour no longer exists."
         },
         "days": {
             "monday": "Monday",

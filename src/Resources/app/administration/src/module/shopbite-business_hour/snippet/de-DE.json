@@ -18,7 +18,8 @@
             "labelClosingTime": "Schließzeit",
             "buttonSave": "Speichern",
             "buttonCancel": "Abbrechen",
-            "errorTitle": "Fehler"
+            "errorTitle": "Öffnungszeit nicht gespeichert",
+            "errorNotFound": "Diese Öffnungszeit gibt es nicht mehr."
         },
         "days": {
             "monday": "Montag",

@@ -1,5 +1,5 @@
 // Drives administration components without a browser: a stubbed `Shopware` global, repositories
-// over arrays and a route. The tests of a module import its pages after this file.
+// over a stubbed Admin API and a route. The tests of a module import its pages after this file.
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 
@@ -28,8 +28,9 @@ globalThis.Shopware = {
     Mixin: { getByName: () => ({}) },
     Data: { Criteria: class {}, EntityCollection },
     Context: { api: {} },
-    // the lines of Shopware's format.date that matter here
     Utils: {
+        createId: () => crypto.randomUUID().replaceAll('-', ''),
+        // the lines of Shopware's format.date that matter here
         format: {
             date: (value, options) => new Intl.DateTimeFormat(user.locale, {
                 timeZone: user.timeZone, year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: 'numeric', ...options,
@@ -53,22 +54,67 @@ function snippet(module, key) {
 /** What the repository knows about an entity besides its fields; not enumerable, as Shopware's entities. */
 const entity = (fields, isNew) => Object.defineProperty({ ...fields }, 'isNew', { value: () => isNew });
 
-/** `delays`: milliseconds the entity with this id takes to load. */
-function repository(stored, delays, saved) {
-    return {
-        create: () => entity({ id: 'new' }, true),
-        get: async (id) => {
-            await wait(delays[id] ?? 0);
-            return entity(stored.find((candidate) => candidate.id === id), false);
+/** An answer of the server with a list of errors, as the HTTP client rejects with it. */
+export const refusal = (status, code) => Object.assign(
+    new Error(`Request failed with status code ${status}`),
+    { response: { status, data: { errors: [{ status: String(status), code }] } } },
+);
+
+/**
+ * The Admin API for one kind of entity, as Shopware's repository reaches it.
+ *
+ * - `delays`: milliseconds the entity with this id takes to load
+ * - `saveDelay`: milliseconds a write takes
+ * - `answer(row, request)`: an error that keeps this row from being stored; `request` counts writes from 1
+ * - `loseAnswer`: the server stores the write, but the connection is lost before it answers
+ */
+function createServer(stored, delays) {
+    let requests = 0;
+
+    const server = {
+        rows: new Map(stored.map((row) => [row.id, row])),
+        writes: [],
+        saveDelay: 0,
+        answer: () => undefined,
+        loseAnswer: false,
+        /** One request stores all of its rows or none. */
+        async write(rows) {
+            requests += 1;
+            const request = requests;
+            await wait(server.saveDelay);
+            const error = rows.map((row) => server.answer(row, request)).find(Boolean);
+            if (error) throw error;
+
+            rows.forEach((row) => {
+                const id = row.id ?? `generated-${server.rows.size}`;
+                server.rows.set(id, { ...row, id });
+                server.writes.push({ ...row });
+            });
+            if (server.loseAnswer) throw new Error('Network Error');
         },
-        // A new entity is inserted (POST), which the Admin API refuses for an id it has already.
-        save: async (changed) => {
-            if (changed.isNew() && stored.some(({ id }) => id === changed.id)) {
-                throw new Error('Request failed with status code 400');
-            }
-            saved.push({ ...changed });
+        repository: {
+            create: (context, id = 'new') => entity({ id }, true),
+            get: async (id) => {
+                await wait(delays[id] ?? 0);
+                const row = server.rows.get(id);
+                return row ? entity(row, false) : null;
+            },
+            // One request per entity. A new entity is inserted (POST), which the Admin API refuses for
+            // an id it has already. Resolves when the answer has no list of errors, as Shopware's does.
+            save: async (changed) => {
+                if (changed.isNew() && server.rows.has(changed.id)) throw refusal(400, 'FRAMEWORK__WRITE_TYPE_INTEND_ERROR');
+                await server.write([changed]).catch((error) => {
+                    if (error.response?.data?.errors) throw error;
+                });
+            },
+            // One request for all entities (upsert), rejects however it fails; without a change there is none.
+            sync: async (entities) => {
+                if (entities.length > 0) await server.write([...entities]);
+            },
         },
     };
+
+    return server;
 }
 
 /** The routes of `module` for one of its entities, or its create page without an id. */
@@ -78,34 +124,46 @@ const routeTo = (module, id) => ({
 
 /** Mounts `<module>-<page>` with the module's `stored` entities. */
 export async function mount(module, page, { channels = [], stored = [], id, delays = {} }) {
-    const config = components[`${module}-${page}`];
-    const saved = [];
+    const component = components[`${module}-${page}`];
+    const parts = [...component.mixins, component];
+    const merged = (option) => Object.assign({}, ...parts.map((part) => part[option]));
+    const hook = (name) => parts.forEach((part) => part[name]?.call(vm));
+    const server = createServer([stored].flat(), delays);
+    const visited = [];
     const errors = [];
     const repositories = {
-        [module.replace('-', '_')]: repository([stored].flat(), delays, saved),
+        [module.replace('-', '_')]: server.repository,
         sales_channel: {
-            search: async () => channels,
+            search: async () => {
+                await wait(delays.channels ?? 0);
+                return channels;
+            },
             get: async (channelId) => channels.find((candidate) => candidate.id === channelId),
         },
     };
     const vm = {
-        ...config.data(),
-        ...config.methods,
+        ...Object.assign({}, ...parts.map((part) => part.data?.())),
+        ...merged('methods'),
         module,
-        watch: config.watch ?? {},
-        saved,
+        watch: merged('watch'),
+        /** The user opens a page of another component. */
+        leave: () => hook('beforeUnmount'),
+        server,
+        saved: server.writes,
         errors,
-        template: config.template,
+        /** The routes the component sent the user to. */
+        visited,
+        template: component.template,
         $route: routeTo(module, id),
-        $router: { push() {} },
+        $router: { push: ({ name }) => { visited.push(name); }, replace: ({ name }) => { visited.push(name); } },
         $tc: (key) => snippet(module, key),
-        createNotificationError: ({ title, message }) => { errors.push(`${title}: ${message}`); },
+        createNotificationError: ({ title = 'Fehler', message }) => { errors.push(`${title}: ${message}`); },
         repositoryFactory: { create: (name) => repositories[name] },
     };
-    for (const [key, getter] of Object.entries(config.computed)) {
+    for (const [key, getter] of Object.entries(merged('computed'))) {
         Object.defineProperty(vm, key, { get: getter });
     }
-    config.created?.call(vm);
+    hook('created');
     await loaded();
     return vm;
 }
