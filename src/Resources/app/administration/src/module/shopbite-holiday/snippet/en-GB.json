@@ -16,6 +16,8 @@
             "title": "Holiday",
             "titleSaveSuccess": "Holiday saved",
             "messageSaveSuccess": "The holiday has been saved successfully.",
+            "errorTitle": "Holiday not saved",
+            "errorEndBeforeStart": "The last closed day is before the first one.",
             "cardGeneral": "General Information",
             "labelStart": "First closed day",
             "labelEnd": "Last closed day",

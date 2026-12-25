@@ -156,6 +156,8 @@ Plain Shopware admin modules (`Shopware.Module.register`, list + detail pages, d
 
 Holidays are whole days: the form's datepickers are `dateType="date"` in UTC, `shopbite-holiday/holiday-days.js` turns the picked day into an instant on that day in the sales channel's time zone (noon UTC, as the backoffice writes it), and list and form show the days as `OrderingWindow` counts them, never in the user's profile time zone. Older rows carry any time of day; the order check still reads them by their date in the sales channel's time zone.
 
+A holiday whose last day is before its first day would close nothing. The form refuses it, and `HolidayPeriodValidator` (`PreWriteValidationEvent`) refuses it for every DAL write: it merges all commands of a write per holiday with the stored row, so partial updates and `/_action/sync` are covered, and compares days as `OrderingWindow` does (error `SHOPBITE__HOLIDAY_ENDS_BEFORE_START`, pointer `.../end`). Rows stored in the wrong order before stay as they are and can be read, corrected and deleted. The edit page saves the loaded entity itself (a PATCH of the changed fields); a holiday belongs to one sales channel there, only the create page writes one per selected channel.
+
 ## Documentation (mandatory with every change)
 
 The official user-facing docs on shopbite.de exist in German and English. **Every change here that affects them needs a docs update in both languages**; name it in your report when you cannot make it yourself:

@@ -50,32 +50,49 @@ function instantAt(day, time, timeZone) {
     return new Date(wanted - (shown(wanted) - wanted)).toISOString();
 }
 
+/** The text of a snippet in the user's language; like Shopware's, the key itself when it is missing. */
+function snippet(key) {
+    const snippets = JSON.parse(readFileSync(new URL(`snippet/${userLocale}.json`, MODULE), 'utf8'));
+    return key.split('.').reduce((node, part) => node?.[part], snippets) ?? key;
+}
+
+/** What the repository knows about an entity besides its fields; not enumerable, as Shopware's entities. */
+const entity = (fields, isNew) => Object.defineProperty({ ...fields }, 'isNew', { value: () => isNew });
+
 const settled = () => new Promise((resolve) => { setTimeout(resolve); });
 
 async function mount(name, { channels = [], stored = null, route = {} }) {
     const config = components[name];
     const saved = [];
+    const errors = [];
     const repositories = {
         shopbite_holiday: {
-            create: () => ({ id: 'new' }),
-            get: async () => ({ ...stored }),
-            save: async (entity) => { saved.push(entity); },
+            create: () => entity({ id: 'new' }, true),
+            get: async () => entity(stored, false),
+            // A new entity is inserted (POST), which the Admin API refuses for an id it has already.
+            save: async (holiday) => {
+                if (stored && holiday.isNew() && holiday.id === stored.id) {
+                    throw new Error('Request failed with status code 400');
+                }
+                saved.push({ ...holiday });
+            },
         },
         sales_channel: {
             search: async () => channels,
-            get: async (id) => channels.find((entity) => entity.id === id),
+            get: async (id) => channels.find((candidate) => candidate.id === id),
         },
     };
     const vm = {
         ...config.data(),
         ...config.methods,
         saved,
+        errors,
         template: config.template,
         $route: { params: route },
         $router: { push() {} },
-        $tc: (key) => key,
-        createNotificationError: ({ message }) => assert.fail(message),
-        repositoryFactory: { create: (entity) => repositories[entity] },
+        $tc: snippet,
+        createNotificationError: ({ title, message }) => { errors.push(`${title}: ${message}`); },
+        repositoryFactory: { create: (name) => repositories[name] },
     };
     for (const [key, getter] of Object.entries(config.computed)) {
         Object.defineProperty(vm, key, { get: getter });
@@ -162,4 +179,74 @@ test('the form asks for days, not for times', async () => {
     const vm = await mount('shopbite-holiday-detail', { channels: [] });
 
     assert.deepEqual([picker(vm, 'start').type, picker(vm, 'end').type], ['date', 'date']);
+});
+
+for (const [locale, error] of [
+    ['de-DE', 'Feiertag nicht gespeichert: Der letzte Schließtag liegt vor dem ersten.'],
+    ['en-GB', 'Holiday not saved: The last closed day is before the first one.'],
+]) {
+    test(`a holiday that ends before it starts is not saved: ${locale}`, async () => {
+        userTimeZone = 'UTC';
+        userLocale = locale;
+        const vm = await mount('shopbite-holiday-detail', { channels: [channel(null)] });
+
+        pick(vm, 'start', '2026-12-26', '00:00');
+        pick(vm, 'end', '2026-12-24', '23:59');
+        vm.onSave();
+        await settled();
+
+        assert.deepEqual(vm.saved, []);
+        assert.deepEqual(vm.errors, [error]);
+        assert.equal(vm.isLoading, false);
+    });
+}
+
+test('a holiday of one day is saved, whatever the time of day in the datepickers', async () => {
+    const vm = await mount('shopbite-holiday-detail', { channels: [channel(null)] });
+
+    pick(vm, 'start', '2026-12-24', '23:59');
+    pick(vm, 'end', '2026-12-24', '00:00');
+    vm.onSave();
+    await settled();
+
+    assert.deepEqual(vm.errors, []);
+    assert.deepEqual(vm.saved.map((holiday) => closedDays(holiday, 'Europe/Berlin')), [['2026-12-24', '2026-12-24']]);
+});
+
+test('an existing holiday is changed, not entered a second time', async () => {
+    const stored = { id: 'old', start: '2026-12-24T12:00:00.000+00:00', end: '2026-12-26T12:00:00.000+00:00', salesChannelId: 'channel' };
+    const vm = await mount('shopbite-holiday-detail', { channels: [channel(null)], stored, route: { id: 'old' } });
+
+    pick(vm, 'end', '2026-12-27', '00:00');
+    vm.onSave();
+    await settled();
+
+    assert.deepEqual(vm.errors, []);
+    assert.deepEqual(vm.saved, [{ ...stored, end: '2026-12-27T12:00:00.000+00:00' }]);
+});
+
+test('an existing holiday that ends before it starts can be opened and corrected', async () => {
+    const stored = { id: 'old', start: '2026-12-26T12:00:00.000+00:00', end: '2026-12-24T12:00:00.000+00:00', salesChannelId: 'channel' };
+    const vm = await mount('shopbite-holiday-detail', { channels: [channel(null)], stored, route: { id: 'old' } });
+    assert.deepEqual([shownInForm(vm, 'start'), shownInForm(vm, 'end')], ['2026-12-26', '2026-12-24']);
+
+    pick(vm, 'start', '2026-12-23', '00:00');
+    vm.onSave();
+    await settled();
+
+    assert.deepEqual(vm.errors, []);
+    assert.deepEqual(vm.saved, [{ ...stored, start: '2026-12-23T12:00:00.000+00:00' }]);
+});
+
+test('an existing holiday moved to another sales channel closes it on the same days', async () => {
+    const stored = { id: 'old', start: '2026-12-24T12:00:00.000+00:00', end: '2026-12-26T12:00:00.000+00:00', salesChannelId: 'channel' };
+    const auckland = channel('Pacific/Auckland', 'auckland');
+    const vm = await mount('shopbite-holiday-detail', { channels: [channel(null), auckland], stored, route: { id: 'old' } });
+
+    vm.onSalesChannelChange('auckland', auckland);
+    vm.onSave();
+    await settled();
+
+    assert.deepEqual(vm.saved.map(({ id, salesChannelId }) => [id, salesChannelId]), [['old', 'auckland']]);
+    assert.deepEqual(closedDays(vm.saved[0], 'Pacific/Auckland'), ['2026-12-24', '2026-12-26']);
 });
