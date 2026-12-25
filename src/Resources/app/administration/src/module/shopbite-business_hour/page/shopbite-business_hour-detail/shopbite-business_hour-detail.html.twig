@@ -1,6 +1,6 @@
 <sw-page class="shopbite-business_hour-detail">
     <template #smart-bar-actions>
-        <sw-button :routerLink="{ name: 'shopbite.business.hour.list' }">
+        <sw-button :routerLink="{ name: 'shopbite.business_hour.list' }">
             {{ $tc('shopbite-business_hour.detail.buttonCancel') }}
         </sw-button>
 
@@ -17,14 +17,32 @@
 
     <template #content>
         <sw-card v-if="businessHour" :isLoading="isLoading">
+            <sw-entity-single-select
+                v-if="businessHourId"
+                v-model:value="businessHour.salesChannelId"
+                entity="sales_channel"
+                :label="$tc('shopbite-business_hour.detail.labelSalesChannel')"
+                required
+            />
+
             <sw-entity-multi-select
+                v-else
                 v-model:entityCollection="salesChannels"
                 entity="sales_channel"
                 :label="$tc('shopbite-business_hour.detail.labelSalesChannel')"
                 required
             />
 
+            <sw-single-select
+                v-if="businessHourId"
+                v-model:value="businessHour.dayOfWeek"
+                :options="days"
+                :label="$tc('shopbite-business_hour.detail.labelDayOfWeek')"
+                required
+            />
+
             <sw-multi-select
+                v-else
                 v-model:value="selectedDays"
                 :options="days"
                 :label="$tc('shopbite-business_hour.detail.labelDayOfWeek')"
@@ -39,10 +57,11 @@
             />
 
             <sw-datepicker
-                v-model:value="businessHour.closingTime"
+                :value="businessHour.closingTime"
                 dateType="time"
                 :label="$tc('shopbite-business_hour.detail.labelClosingTime')"
                 required
+                @update:value="onClosingTimeChange"
             />
         </sw-card>
     </template>

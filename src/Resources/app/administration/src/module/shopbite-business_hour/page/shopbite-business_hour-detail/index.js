@@ -16,6 +16,7 @@ Component.register('shopbite-business_hour-detail', {
     data() {
         return {
             businessHour: null,
+            businessHourId: null,
             salesChannels: null,
             selectedDays: [],
             isLoading: false,
@@ -45,16 +46,30 @@ Component.register('shopbite-business_hour-detail', {
         }
     },
 
+    watch: {
+        // The router keeps this component when only the address changes, from one entry to another or to a new one.
+        '$route.path'() {
+            if (['shopbite.business_hour.detail', 'shopbite.business_hour.create'].includes(this.$route.name)) {
+                this.createdComponent();
+            }
+        }
+    },
+
     created() {
         this.createdComponent();
     },
 
     methods: {
         createdComponent() {
-            if (this.$route.params.id) {
-                this.businessHourId = this.$route.params.id;
+            this.businessHour = null;
+            this.businessHourId = this.$route.params.id ?? null;
+            this.salesChannels = null;
+            this.selectedDays = [];
+
+            if (this.businessHourId) {
                 this.loadEntity();
             } else {
+                this.isLoading = false;
                 this.businessHour = this.businessHourRepository.create();
                 this.selectedDays = this.days.map(day => day.value);
                 this.salesChannelRepository.search(new Shopware.Data.Criteria()).then((result) => {
@@ -64,49 +79,50 @@ Component.register('shopbite-business_hour-detail', {
         },
 
         loadEntity() {
-            this.isLoading = true;
-            this.businessHourRepository.get(this.businessHourId).then((result) => {
-                this.businessHour = result;
-                this.selectedDays = [this.businessHour.dayOfWeek];
-                this.salesChannels = new Shopware.Data.EntityCollection(
-                    '/sales-channel',
-                    'sales_channel',
-                    Shopware.Context.api,
-                    new Shopware.Data.Criteria()
-                );
+            const businessHourId = this.businessHourId;
 
-                if (this.businessHour.salesChannelId) {
-                    this.salesChannelRepository.get(this.businessHour.salesChannelId).then((salesChannel) => {
-                        this.salesChannels.add(salesChannel);
-                    });
+            this.isLoading = true;
+            this.businessHourRepository.get(businessHourId).then((result) => {
+                if (this.businessHourId !== businessHourId) {
+                    return;
                 }
 
+                this.businessHour = result;
                 this.isLoading = false;
             });
+        },
+
+        /** The time picker knows no 24:00: it shows 00:00, and reports that when it closes without a change. */
+        onClosingTimeChange(time) {
+            if (time === '00:00' && this.businessHour.closingTime === '24:00') {
+                return;
+            }
+
+            this.businessHour.closingTime = time;
+        },
+
+        /** An existing entry is one day of one sales channel, a new one is created for each selected day and sales channel. */
+        businessHoursToSave() {
+            if (this.businessHourId) {
+                return [this.businessHour];
+            }
+
+            return this.salesChannels.flatMap((salesChannel) => this.selectedDays.map((day) => {
+                const businessHour = this.businessHourRepository.create();
+                Object.assign(businessHour, this.businessHour);
+
+                businessHour.salesChannelId = salesChannel.id;
+                businessHour.dayOfWeek = day;
+                delete businessHour.id;
+
+                return businessHour;
+            }));
         },
 
         onSave() {
             this.isLoading = true;
 
-            const promises = [];
-
-            this.salesChannels.forEach((salesChannel) => {
-                this.selectedDays.forEach((day) => {
-                    const businessHour = this.businessHourRepository.create();
-                    Object.assign(businessHour, this.businessHour);
-
-                    businessHour.salesChannelId = salesChannel.id;
-                    businessHour.dayOfWeek = day;
-
-                    if (this.businessHourId) {
-                        businessHour.id = this.businessHourId;
-                    } else {
-                        delete businessHour.id;
-                    }
-
-                    promises.push(this.businessHourRepository.save(businessHour));
-                });
-            });
+            const promises = this.businessHoursToSave().map((businessHour) => this.businessHourRepository.save(businessHour));
 
             if (promises.length === 0) {
                 this.isLoading = false;

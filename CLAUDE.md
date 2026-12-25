@@ -158,6 +158,8 @@ Holidays are whole days: the form's datepickers are `dateType="date"` in UTC, `s
 
 A holiday whose last day is before its first day would close nothing. The form refuses it, and `HolidayPeriodValidator` (`PreWriteValidationEvent`) refuses it for every DAL write: it merges all commands of a write per holiday with the stored row, so partial updates and `/_action/sync` are covered, and compares days as `OrderingWindow` does (error `SHOPBITE__HOLIDAY_ENDS_BEFORE_START`, pointer `.../end`). Rows stored in the wrong order before stay as they are and can be read, corrected and deleted. The edit page saves the loaded entity itself (a PATCH of the changed fields); a holiday belongs to one sales channel there, only the create page writes one per selected channel.
 
+The opening hours form works the same way: the edit page saves the loaded entry (one day, one sales channel), only the create page writes one per selected day and channel. Times are text (`HH:MM`, `24:00` as closing time). Shopware's time picker shows `24:00` as `00:00` and reports `00:00` when it closes without a change, so the form keeps a stored `24:00` then (both mean the end of the day).
+
 ## Documentation (mandatory with every change)
 
 The official user-facing docs on shopbite.de exist in German and English. **Every change here that affects them needs a docs update in both languages**; name it in your report when you cannot make it yourself:
@@ -177,4 +179,4 @@ The official user-facing docs on shopbite.de exist in German and English. **Ever
 
 Work test-first (red, green, refactor): for a bug, first write a test that reproduces it and fails on the current code, then fix it; for new behaviour, write the tests that describe it before the implementation. The test lands in the same commit as the change it covers. Changes with nothing to assert (content, copy, styling, dependency bumps) skip this; say so in the commit message.
 
-`phpunit.xml` sets `KERNEL_CLASS` but nothing boots the kernel; all tests are isolated unit tests that mock `EntityRepository`, `SalesChannelContext`, and `EntitySearchResult` and assert on the `Criteria` passed to `search()`. Follow that style — no database fixtures. Tests use PHPUnit 12 attributes (`#[CoversClass]`) and run in random order. `tests/Administration/` drives administration components with Node's test runner, a stubbed `Shopware` global and no browser.
+`phpunit.xml` sets `KERNEL_CLASS` but nothing boots the kernel; all tests are isolated unit tests that mock `EntityRepository`, `SalesChannelContext`, and `EntitySearchResult` and assert on the `Criteria` passed to `search()`. Follow that style — no database fixtures. Tests use PHPUnit 12 attributes (`#[CoversClass]`) and run in random order. `tests/Administration/` drives administration components with Node's test runner, a stubbed `Shopware` global and no browser (`administration.mjs`, shared by the test files).

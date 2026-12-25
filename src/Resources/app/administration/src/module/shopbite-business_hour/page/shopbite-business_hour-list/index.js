@@ -38,8 +38,7 @@ Component.register('shopbite-business_hour-list', {
             return [{
                 property: 'dayOfWeek',
                 label: 'shopbite-business_hour.list.columnDayOfWeek',
-                routerLink: 'shopbite.business.hour.detail',
-                inlineEdit: 'number',
+                routerLink: 'shopbite.business_hour.detail',
                 allowResize: true,
                 primary: true
             }, {
