@@ -159,7 +159,8 @@ test('the create address after an existing entry shows an empty form for new ent
     fill(vm, 'ClosingTime', '12:00');
     await save(vm);
     assert.deepEqual(vm.errors, []);
-    assert.deepEqual(vm.saved.map(({ id, salesChannelId }) => [id, salesChannelId]), [[undefined, 'main'], [undefined, 'other']]);
+    assert.deepEqual(vm.saved.map(({ salesChannelId }) => salesChannelId), ['main', 'other']);
+    assert.deepEqual(vm.server.rows.get('a'), friday);
 });
 
 test('the create form adds an entry for every selected day and sales channel', async () => {
@@ -173,12 +174,13 @@ test('the create form adds an entry for every selected day and sales channel', a
 
     const times = { openingTime: '17:00', closingTime: '22:00' };
     assert.deepEqual(vm.errors, []);
-    assert.deepEqual(vm.saved, [
+    assert.deepEqual(vm.saved.map(({ id, ...fields }) => fields), [
         { ...times, salesChannelId: 'main', dayOfWeek: 2 },
         { ...times, salesChannelId: 'main', dayOfWeek: 3 },
         { ...times, salesChannelId: 'other', dayOfWeek: 2 },
         { ...times, salesChannelId: 'other', dayOfWeek: 3 },
     ]);
+    assert.equal(vm.server.rows.size, 4);
 });
 
 test('the list leads to the edit page of an entry: menu entry and linked day', async () => {

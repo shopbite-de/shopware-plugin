@@ -18,6 +18,7 @@
             "messageSaveSuccess": "Der Feiertag wurde erfolgreich gespeichert.",
             "errorTitle": "Feiertag nicht gespeichert",
             "errorEndBeforeStart": "Der letzte Schließtag liegt vor dem ersten.",
+            "errorNotFound": "Diesen Feiertag gibt es nicht mehr.",
             "cardGeneral": "Allgemeine Informationen",
             "labelStart": "Erster Schließtag",
             "labelEnd": "Letzter Schließtag",

@@ -1,4 +1,5 @@
 import template from './shopbite-holiday-detail.html.twig';
+import entryForm from '../../../../mixin/entry-form.js';
 import { toDay, toInstant } from '../../holiday-days.js';
 
 const { Component, Mixin } = Shopware;
@@ -11,80 +12,48 @@ Component.register('shopbite-holiday-detail', {
     ],
 
     mixins: [
-        Mixin.getByName('notification')
+        Mixin.getByName('notification'),
+        entryForm
     ],
 
     data() {
         return {
             holiday: null,
             holidayId: null,
-            salesChannels: null,
-            salesChannel: null,
-            isLoading: false,
-            processSuccess: false
+            salesChannel: null
         };
     },
 
     computed: {
-        holidayRepository() {
-            return this.repositoryFactory.create('shopbite_holiday');
+        entryModule() {
+            return 'shopbite-holiday';
         },
 
-        salesChannelRepository() {
-            return this.repositoryFactory.create('sales_channel');
+        entryRepository() {
+            return this.repositoryFactory.create('shopbite_holiday');
         }
-    },
-
-    watch: {
-        // The router keeps this component when only the address changes, from one holiday to another or to a new one.
-        '$route.path'() {
-            if (['shopbite.holiday.detail', 'shopbite.holiday.create'].includes(this.$route.name)) {
-                this.createdComponent();
-            }
-        }
-    },
-
-    created() {
-        this.createdComponent();
     },
 
     methods: {
-        createdComponent() {
-            this.holiday = null;
-            this.holidayId = this.$route.params.id ?? null;
+        clearForm(id) {
+            this.holidayId = id;
+            this.holiday = id ? null : this.entryRepository.create();
             this.salesChannel = null;
-            this.salesChannels = null;
-
-            if (this.holidayId) {
-                this.loadEntity();
-            } else {
-                this.isLoading = false;
-                this.holiday = this.holidayRepository.create();
-                this.salesChannelRepository.search(new Shopware.Data.Criteria()).then((result) => {
-                    this.salesChannels = result;
-                });
-            }
         },
 
-        loadEntity() {
-            const holidayId = this.holidayId;
+        async loadEntry(id) {
+            const holiday = await this.entryRepository.get(id);
 
-            this.isLoading = true;
-            this.holidayRepository.get(holidayId).then((result) => {
-                return this.salesChannelRepository.get(result.salesChannelId).then((salesChannel) => {
-                    if (this.holidayId !== holidayId) {
-                        return;
-                    }
+            return holiday && { holiday, salesChannel: await this.salesChannelRepository.get(holiday.salesChannelId) };
+        },
 
-                    this.salesChannel = salesChannel;
+        showEntry({ holiday, salesChannel }) {
+            this.salesChannel = salesChannel;
 
-                    // The datepickers run in UTC: show the days the holiday closes this sales channel.
-                    result.start = toDay(result.start, salesChannel);
-                    result.end = toDay(result.end, salesChannel);
-                    this.holiday = result;
-                    this.isLoading = false;
-                });
-            });
+            // The datepickers run in UTC: show the days the holiday closes this sales channel.
+            holiday.start = toDay(holiday.start, salesChannel);
+            holiday.end = toDay(holiday.end, salesChannel);
+            this.holiday = holiday;
         },
 
         onSalesChannelChange(id, salesChannel) {
@@ -114,13 +83,7 @@ Component.register('shopbite-holiday-detail', {
             }
 
             return this.salesChannels.map((salesChannel) => {
-                const holiday = this.holidayRepository.create();
-                Object.assign(holiday, this.holiday);
-
-                holiday.salesChannelId = salesChannel.id;
-                delete holiday.id;
-
-                return this.setDays(holiday, salesChannel);
+                return this.setDays(this.newEntry(salesChannel.id, { salesChannelId: salesChannel.id }), salesChannel);
             });
         },
 
@@ -133,26 +96,14 @@ Component.register('shopbite-holiday-detail', {
                 return;
             }
 
-            this.isLoading = true;
+            this.saveEntries(this.holidaysToSave());
+        },
 
-            const promises = this.holidaysToSave().map((holiday) => this.holidayRepository.save(holiday));
+        /** The server compares the days once more, with the ones stored by then. */
+        saveErrorMessage(exception) {
+            const refused = exception.response?.data?.errors?.some(({ code }) => code === 'SHOPBITE__HOLIDAY_ENDS_BEFORE_START');
 
-            if (promises.length === 0) {
-                this.isLoading = false;
-                return;
-            }
-
-            Promise.all(promises).then(() => {
-                this.isLoading = false;
-                this.processSuccess = true;
-                this.$router.push({ name: 'shopbite.holiday.list' });
-            }).catch((exception) => {
-                this.isLoading = false;
-                this.createNotificationError({
-                    title: this.$tc('shopbite-holiday.detail.errorTitle'),
-                    message: exception.message
-                });
-            });
+            return refused ? this.$tc('shopbite-holiday.detail.errorEndBeforeStart') : exception.message;
         }
     }
 });
