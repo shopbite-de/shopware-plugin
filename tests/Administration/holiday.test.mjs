@@ -60,18 +60,26 @@ function snippet(key) {
 const entity = (fields, isNew) => Object.defineProperty({ ...fields }, 'isNew', { value: () => isNew });
 
 const settled = () => new Promise((resolve) => { setTimeout(resolve); });
+const loaded = () => new Promise((resolve) => { setTimeout(resolve, 20); });
 
-async function mount(name, { channels = [], stored = null, route = {} }) {
+const routeTo = (id) => ({ name: `shopbite.holiday.${id ? 'detail' : 'create'}`, path: id ?? 'create', params: id ? { id } : {} });
+
+/** `delays`: milliseconds the holiday with this id takes to load. */
+async function mount(name, { channels = [], stored = [], route = {}, delays = {} }) {
+    const holidays = [stored].flat();
     const config = components[name];
     const saved = [];
     const errors = [];
     const repositories = {
         shopbite_holiday: {
             create: () => entity({ id: 'new' }, true),
-            get: async () => entity(stored, false),
+            get: async (id) => {
+                await new Promise((resolve) => { setTimeout(resolve, delays[id] ?? 0); });
+                return entity(holidays.find((candidate) => candidate.id === id), false);
+            },
             // A new entity is inserted (POST), which the Admin API refuses for an id it has already.
             save: async (holiday) => {
-                if (stored && holiday.isNew() && holiday.id === stored.id) {
+                if (holiday.isNew() && holidays.some(({ id }) => id === holiday.id)) {
                     throw new Error('Request failed with status code 400');
                 }
                 saved.push({ ...holiday });
@@ -88,7 +96,7 @@ async function mount(name, { channels = [], stored = null, route = {} }) {
         saved,
         errors,
         template: config.template,
-        $route: { params: route },
+        $route: routeTo(route.id),
         $router: { push() {} },
         $tc: snippet,
         createNotificationError: ({ title, message }) => { errors.push(`${title}: ${message}`); },
@@ -98,8 +106,19 @@ async function mount(name, { channels = [], stored = null, route = {} }) {
         Object.defineProperty(vm, key, { get: getter });
     }
     config.created?.call(vm);
-    await settled();
+    await loaded();
     return vm;
+}
+
+/** Another address of the same component: Vue Router keeps the instance and only changes $route. */
+function goTo(vm, id) {
+    const watchers = Object.entries(components['shopbite-holiday-detail'].watch ?? {});
+    const read = () => watchers.map(([path]) => path.split('.').reduce((node, part) => node?.[part], vm));
+    const before = read();
+    vm.$route = routeTo(id);
+    read().forEach((value, index) => {
+        if (value !== before[index]) watchers[index][1].call(vm, value, before[index]);
+    });
 }
 
 /** The datepicker of a field as the template declares it. */
@@ -249,4 +268,50 @@ test('an existing holiday moved to another sales channel closes it on the same d
 
     assert.deepEqual(vm.saved.map(({ id, salesChannelId }) => [id, salesChannelId]), [['old', 'auckland']]);
     assert.deepEqual(closedDays(vm.saved[0], 'Pacific/Auckland'), ['2026-12-24', '2026-12-26']);
+});
+
+const christmas = { id: 'a', start: '2026-12-24T12:00:00.000+00:00', end: '2026-12-26T12:00:00.000+00:00', salesChannelId: 'channel' };
+const newYear = { id: 'b', start: '2027-01-01T12:00:00.000+00:00', end: '2027-01-02T12:00:00.000+00:00', salesChannelId: 'other' };
+
+test('the address of another holiday loads that holiday, and saving changes that one', async () => {
+    const vm = await mount('shopbite-holiday-detail', {
+        channels: [channel(null), channel(null, 'other')], stored: [christmas, newYear], route: { id: 'a' },
+    });
+
+    goTo(vm, 'b');
+    assert.equal(vm.holiday, null, 'the first holiday is gone while the second one loads');
+    await loaded();
+    assert.deepEqual([shownInForm(vm, 'start'), shownInForm(vm, 'end')], ['2027-01-01', '2027-01-02']);
+
+    pick(vm, 'end', '2027-01-03', '00:00');
+    vm.onSave();
+    await settled();
+    assert.deepEqual(vm.saved, [{ ...newYear, end: '2027-01-03T12:00:00.000+00:00' }]);
+});
+
+test('a holiday that loads slowly does not replace the one opened after it', async () => {
+    const vm = await mount('shopbite-holiday-detail', {
+        channels: [channel(null), channel(null, 'other')], stored: [christmas, newYear], route: { id: 'a' }, delays: { a: 60 },
+    });
+
+    goTo(vm, 'b');
+    await new Promise((resolve) => { setTimeout(resolve, 100); });
+
+    assert.equal(vm.holiday.id, 'b');
+    assert.equal(vm.salesChannel.id, 'other');
+});
+
+test('the create address after an existing holiday shows an empty form for new holidays', async () => {
+    const vm = await mount('shopbite-holiday-detail', { channels: [channel(null), channel(null, 'other')], stored: christmas, route: { id: 'a' } });
+
+    goTo(vm, undefined);
+    await loaded();
+    assert.deepEqual([vm.holidayId, vm.holiday.start, vm.holiday.end], [null, undefined, undefined]);
+
+    pick(vm, 'start', '2027-01-01', '00:00');
+    pick(vm, 'end', '2027-01-01', '00:00');
+    vm.onSave();
+    await settled();
+    assert.deepEqual(vm.errors, []);
+    assert.deepEqual(vm.saved.map(({ id, salesChannelId }) => [id, salesChannelId]), [[undefined, 'channel'], [undefined, 'other']]);
 });
