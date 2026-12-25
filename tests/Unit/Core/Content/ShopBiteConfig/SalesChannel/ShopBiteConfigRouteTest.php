@@ -131,7 +131,7 @@ class ShopBiteConfigRouteTest extends TestCase
     public function testLoadReadsValuesOfTheContextSalesChannel(): void
     {
         $systemConfigService = $this->createMock(SystemConfigService::class);
-        $systemConfigService->expects($this->exactly(7))
+        $systemConfigService->expects($this->exactly(8))
             ->method('get')
             ->willReturnCallback(static function (string $key, ?string $salesChannelId): mixed {
                 static::assertSame('other-sales-channel-id', $salesChannelId);

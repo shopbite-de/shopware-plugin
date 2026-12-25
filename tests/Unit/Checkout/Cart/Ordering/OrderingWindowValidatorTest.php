@@ -50,6 +50,7 @@ use Shopware\Core\System\SystemConfig\SystemConfigService;
 
 #[CoversClass(OrderingWindowValidator::class)]
 #[CoversClass(OrderingClosedError::class)]
+#[UsesClass(RestaurantSettings::class)]
 #[UsesClass(ShippingMethodFulfillment::class)]
 #[UsesClass(ShippingMethodLeadTimes::class)]
 #[AllowMockObjectsWithoutExpectations]
@@ -98,6 +99,14 @@ class OrderingWindowValidatorTest extends TestCase
         $errors = $this->validate('2026-11-16 11:00 UTC');
 
         $this->assertBlockedWith(OrderingWindow::PAUSED, $errors);
+    }
+
+    public function testTimedPauseBlocksTheOrderUntilItsEndOnly(): void
+    {
+        $this->config[RestaurantSettings::ORDERING_PAUSED_UNTIL] = '2026-11-16T17:00:00+00:00';
+
+        $this->assertBlockedWith(OrderingWindow::PAUSED, $this->validate('2026-11-16 16:59:59 UTC'));
+        $this->assertCount(0, $this->validate('2026-11-16 17:00:00 UTC'));
     }
 
     public function testClosedShopBlocksTheOrder(): void
@@ -233,7 +242,7 @@ class OrderingWindowValidatorTest extends TestCase
         $deliveryTimes->method('search')->willReturn(ShippingMethodLeadTimesTest::deliveryTimeResult($this->deliveryTimes));
 
         $validator = new OrderingWindowValidator(
-            new RestaurantSettings($this->systemConfig),
+            new RestaurantSettings($this->systemConfig, $clock),
             new ShippingMethodLeadTimes($this->createStub(EntityRepository::class), $deliveryTimes, $this->createStub(Connection::class), new MinuteDeliveryTimes($this->createStub(Connection::class))),
             $this->businessHours,
             $this->holidays,

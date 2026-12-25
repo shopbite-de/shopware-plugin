@@ -108,9 +108,13 @@ final readonly class SettingsRoute
         if ($navigationCategoryId === null) {
             return $this->error(Response::HTTP_NOT_FOUND, 'Sales channel not found.');
         }
-        $changes = RestaurantSettings::changesFrom($request->request->all());
+        $changes = $this->settings->changesFrom($request->request->all());
         if (\is_string($changes)) {
             return $this->error(Response::HTTP_BAD_REQUEST, $changes);
+        }
+        // Staff paused without an end: a time must neither end that pause nor pretend that it ends.
+        if (isset($changes['orderingPausedUntil']) && !$this->settings->isSwitchedOn($salesChannelId)) {
+            return $this->error(Response::HTTP_CONFLICT, 'Ordering is already paused without an end. Reopen it first (orderingOpen: true).');
         }
         $leadTimes = $changes['leadTimes'] ?? [];
         $refused = $this->refusedLeadTimes($salesChannelId, $leadTimes, $context);
@@ -129,7 +133,7 @@ final readonly class SettingsRoute
     /**
      * @param list<string>|null $allowed the user's branches, see BranchBinding
      *
-     * @return array{orderingOpen: bool, menuCategoryId: string, shippingMethods: list<array{id: string, name: string, fulfillment: string, leadTimeMinutes: int, leadTimeMinutesSet: bool, editable: bool}>}
+     * @return array{orderingOpen: bool, orderingPausedUntil: ?string, menuCategoryId: string, shippingMethods: list<array{id: string, name: string, fulfillment: string, leadTimeMinutes: int, leadTimeMinutesSet: bool, editable: bool}>}
      */
     private function readChannel(string $salesChannelId, string $navigationCategoryId, Context $context, ?array $allowed): array
     {
