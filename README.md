@@ -60,7 +60,7 @@ Install and update also create two ACL roles with fixed ids for the [ShopBite ba
 | Role | May |
 | --- | --- |
 | `ShopBite Management` | menu, prices, variants, extras and extras groups, sections, SEO, opening hours, orders (73 privileges) |
-| `ShopBite Personal` | today's orders, done/cancel, pausing online orders, lead times (16 privileges) |
+| `ShopBite Personal` | today's orders, done/cancel, pausing online orders, lead times, opening hours read only (17 privileges) |
 
 Ordering on/off and the lead times go through `GET/PATCH /api/_action/shopbite/settings/{salesChannelId}`, guarded by the plugin privileges `shopbite_settings:read` and `shopbite_settings:update`. Neither role has `system_config:*` rights. `GET /api/_action/shopbite/settings` lists all sales channels (`{"channels": {"<id>": <read>}}`). A read returns:
 
