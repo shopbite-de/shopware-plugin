@@ -12,6 +12,10 @@ help: ## Show this help
 test: ## Run unit tests
 	$(PHP_BIN) $(PHPUNIT)
 
+.PHONY: test-administration
+test-administration: ## Run the administration tests (Node 22.15 or newer)
+	node --test tests/Administration/*.test.mjs
+
 .PHONY: cs-fix
 cs-fix: ## Run php-cs-fixer to fix code style
 	$(PHP_BIN) $(PHPCSFIXER) fix --config=.php-cs-fixer.dist.php --allow-risky=yes
@@ -32,7 +36,7 @@ psalm-baseline: ## Run psalm static analysis
 static-analysis: cs-check psalm ## Run all static analysis tools
 
 .PHONY: check
-check: static-analysis test ## Run all checks (cs-fix dry-run, psalm, tests)
+check: static-analysis test test-administration ## Run all checks (cs-fix dry-run, psalm, tests)
 
 install-shopware:
 	$(CONTAINER) bin/console system:install -f

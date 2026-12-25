@@ -11,11 +11,12 @@ Shopware 6.7 plugin (`ShopBite\ShopBitePlugin`, PHP 8.4) that adds the food-deli
 ```bash
 composer install
 make test            # PHPUnit (tests/ — pure unit tests, no DB or kernel boot)
+make test-administration # node --test (tests/Administration/, Node 22.15+, no npm install)
 make cs-fix          # php-cs-fixer, PSR-12 + strict_types + alpha-sorted imports
 make cs-check        # dry-run with diff (what CI runs)
 make psalm           # Psalm level 3, findUnusedCode=true, with baseline
 make psalm-baseline  # regenerate psalm-baseline.xml (only for known unavoidable issues)
-make check           # cs-check + psalm + test — run before committing
+make check           # cs-check + psalm + both tests — run before committing
 ```
 
 Single test file or method:
@@ -25,7 +26,7 @@ vendor/bin/phpunit tests/Unit/Core/Content/Holiday/SalesChannel/HolidayRouteTest
 vendor/bin/phpunit --filter testLoad
 ```
 
-CI (`.github/workflows/ci.yml`) runs `make cs-check`, `make psalm`, `make test` against Shopware 6.7.5.1 and 6.7.17.1 on PHP 8.4. Keep code compatible with both. Each job resolves all dependencies anew for its Shopware version, so dev-tool constraints in `composer.json` must leave room for versions that accept the Symfony of 6.7.5.1 (newer php-cs-fixer releases require Symfony 7.4).
+CI (`.github/workflows/ci.yml`) runs `make cs-check`, `make psalm`, `make test`, `make test-administration` against Shopware 6.7.5.1 and 6.7.17.1 on PHP 8.4. Keep code compatible with both. Each job resolves all dependencies anew for its Shopware version, so dev-tool constraints in `composer.json` must leave room for versions that accept the Symfony of 6.7.5.1 (newer php-cs-fixer releases require Symfony 7.4).
 
 Psalm 7 also runs on a PHP 8.5 host (Psalm 6 reported a bogus `InvalidAttribute` for every `#[\Override]` there). Without a local PHP, run the checks in the dev container:
 
@@ -149,7 +150,9 @@ Order custom fields `shopbite_print_requested_at` (set by "Jetzt drucken" in the
 
 ### Administration (`src/Resources/app/administration/`)
 
-Plain Shopware admin modules (`Shopware.Module.register`, list + detail pages, de-DE/en-GB snippets), all nested under the `shopbite.main.index` navigation parent. The compiled bundle in `src/Resources/public/administration/` **is committed**; after changing admin JS, rebuild it with Shopware's admin build (`make build-administration` / `make watch-admin` in `../shopware/`, or `bin/build-administration.sh` inside this repo's `web` container) and commit the output.
+Plain Shopware admin modules (`Shopware.Module.register`, list + detail pages, de-DE/en-GB snippets), all nested under the `shopbite.main.index` navigation parent. The compiled bundle in `src/Resources/public/administration/` **is committed**; after changing admin JS, rebuild it with Shopware's admin build (`make build-administration` / `make watch-admin` in `../shopware/`, or `bin/build-administration.sh` inside this repo's `web` container) and commit the output, with `GENERATE_SOURCEMAPS=true` for the source map.
+
+Holidays are whole days: the form's datepickers are `dateType="date"` in UTC, `shopbite-holiday/holiday-days.js` turns the picked day into an instant on that day in the sales channel's time zone (noon UTC, as the backoffice writes it), and list and form show the days as `OrderingWindow` counts them, never in the user's profile time zone. Older rows carry any time of day; the order check still reads them by their date in the sales channel's time zone.
 
 ## Documentation (mandatory with every change)
 
@@ -170,4 +173,4 @@ The official user-facing docs on shopbite.de exist in German and English. **Ever
 
 Work test-first (red, green, refactor): for a bug, first write a test that reproduces it and fails on the current code, then fix it; for new behaviour, write the tests that describe it before the implementation. The test lands in the same commit as the change it covers. Changes with nothing to assert (content, copy, styling, dependency bumps) skip this; say so in the commit message.
 
-`phpunit.xml` sets `KERNEL_CLASS` but nothing boots the kernel; all tests are isolated unit tests that mock `EntityRepository`, `SalesChannelContext`, and `EntitySearchResult` and assert on the `Criteria` passed to `search()`. Follow that style — no database fixtures. Tests use PHPUnit 12 attributes (`#[CoversClass]`) and run in random order.
+`phpunit.xml` sets `KERNEL_CLASS` but nothing boots the kernel; all tests are isolated unit tests that mock `EntityRepository`, `SalesChannelContext`, and `EntitySearchResult` and assert on the `Criteria` passed to `search()`. Follow that style — no database fixtures. Tests use PHPUnit 12 attributes (`#[CoversClass]`) and run in random order. `tests/Administration/` drives administration components with Node's test runner, a stubbed `Shopware` global and no browser.

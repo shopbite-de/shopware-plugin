@@ -15,11 +15,11 @@
             :isLoading="isLoading"
         >
             <template #column-start="{ item }">
-                {{ formatDate(item.start) }}
+                {{ formatDate(item.start, item.salesChannel) }}
             </template>
 
             <template #column-end="{ item }">
-                {{ formatDate(item.end) }}
+                {{ formatDate(item.end, item.salesChannel) }}
             </template>
         </sw-entity-listing>
     </template>

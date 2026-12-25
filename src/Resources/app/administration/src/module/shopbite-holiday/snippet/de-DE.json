@@ -17,8 +17,8 @@
             "titleSaveSuccess": "Feiertag gespeichert",
             "messageSaveSuccess": "Der Feiertag wurde erfolgreich gespeichert.",
             "cardGeneral": "Allgemeine Informationen",
-            "labelStart": "Startdatum & Uhrzeit",
-            "labelEnd": "Enddatum & Uhrzeit",
+            "labelStart": "Erster Schließtag",
+            "labelEnd": "Letzter Schließtag",
             "labelSalesChannel": "Verkaufskanal"
         }
     }
