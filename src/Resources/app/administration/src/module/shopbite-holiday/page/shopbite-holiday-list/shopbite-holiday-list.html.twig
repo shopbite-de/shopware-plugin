@@ -13,9 +13,12 @@
             :showSelection="false"
             :columns="columns"
             :isLoading="isLoading"
+            detailRoute="shopbite.holiday.detail"
         >
             <template #column-start="{ item }">
-                {{ formatDate(item.start, item.salesChannel) }}
+                <router-link :to="{ name: 'shopbite.holiday.detail', params: { id: item.id } }">
+                    {{ formatDate(item.start, item.salesChannel) }}
+                </router-link>
             </template>
 
             <template #column-end="{ item }">
