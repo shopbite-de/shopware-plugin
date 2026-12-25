@@ -7,6 +7,7 @@ namespace ShopBite\Tests\Unit\Settings;
 use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\Attributes\UsesClass;
 use PHPUnit\Framework\TestCase;
 use ShopBite\Config\SalesChannel\ShopBiteConfigRoute;
@@ -252,6 +253,16 @@ class TimedPauseTest extends TestCase
     public function testExactly36HoursAheadIsAccepted(): void
     {
         static::assertSame([false, '2026-11-18T05:00:00+00:00'], $this->state($this->patch(['orderingPausedUntil' => '2026-11-18T05:00:00Z'])));
+    }
+
+    #[TestWith(['2026-10-24T20:00:00', '2026-10-26T07:00:00+01:00', '2026-10-26T07:00:01+01:00'])]
+    #[TestWith(['2027-03-27T20:00:00', '2027-03-29T09:00:00+02:00', '2027-03-29T09:00:01+02:00'])]
+    public function test36HoursAreElapsedTimeOverAClockChange(string $now, string $last, string $tooFar): void
+    {
+        $settings = new RestaurantSettings($this->createStub(SystemConfigService::class), new MockClock($now, 'Europe/Berlin'));
+
+        static::assertIsArray($settings->changesFrom(['orderingPausedUntil' => $last]));
+        static::assertIsString($settings->changesFrom(['orderingPausedUntil' => $tooFar]));
     }
 
     /**

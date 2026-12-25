@@ -177,7 +177,8 @@ final readonly class RestaurantSettings
         if ($until <= $now) {
             return 'orderingPausedUntil must be in the future.';
         }
-        if ($until > $now->modify(\sprintf('+%d hours', self::MAX_PAUSE_HOURS))) {
+        // In UTC, because PHP adds hours to the wall clock: 35 or 37 hours over a clock change.
+        if ($until > $now->setTimezone(new \DateTimeZone('UTC'))->modify(\sprintf('+%d hours', self::MAX_PAUSE_HOURS))) {
             return \sprintf('orderingPausedUntil must be at most %d hours ahead.', self::MAX_PAUSE_HOURS);
         }
 
