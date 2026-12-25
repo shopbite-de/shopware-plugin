@@ -13,6 +13,7 @@ use Shopware\Core\Framework\Api\Acl\Role\AclRoleCollection;
 use Shopware\Core\Framework\Api\Acl\Role\AclRoleEntity;
 use Shopware\Core\Framework\Context;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityRepository;
+use Shopware\Core\Framework\DataAbstractionLayer\Event\EntityWrittenContainerEvent;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\EntitySearchResult;
 
@@ -94,6 +95,29 @@ class StaffRoleInstallerTest extends TestCase
             }), $this->context);
 
         $this->installer->update($this->context);
+    }
+
+    public function testUpdateLetsPersonalReadTheOpeningHoursButNotChangeThem(): void
+    {
+        // The role as earlier releases created it: "pause until tonight" needs the opening hours.
+        $this->expectSearch([
+            $this->role(StaffRoleInstaller::MANAGEMENT_ROLE_ID, StaffRoleInstaller::MANAGEMENT_PRIVILEGES),
+            $this->role(StaffRoleInstaller::PERSONAL_ROLE_ID, array_values(array_diff(StaffRoleInstaller::PERSONAL_PRIVILEGES, ['shopbite_business_hour:read']))),
+        ]);
+        $written = [];
+        $this->aclRoleRepository->method('upsert')->willReturnCallback(function (array $data) use (&$written) {
+            $written = $data;
+
+            return $this->createStub(EntityWrittenContainerEvent::class);
+        });
+
+        $this->installer->update($this->context);
+
+        static::assertSame([StaffRoleInstaller::PERSONAL_ROLE_ID], array_column($written, 'id'));
+        static::assertSame(
+            ['shopbite_business_hour:read'],
+            array_values(array_filter($written[0]['privileges'], static fn (string $privilege): bool => str_starts_with($privilege, 'shopbite_business_hour:'))),
+        );
     }
 
     public function testUninstallDeletesBothRoles(): void

@@ -112,7 +112,8 @@ final readonly class StaffRoleInstaller
 
     /**
      * Today's orders with deliveries and line items, the order state transitions, and the
-     * ordering settings per sales channel (plugin settings route, no system_config).
+     * ordering settings per sales channel (plugin settings route, no system_config). The opening
+     * hours are read only: the backoffice computes the end of a pause "until tonight" from them.
      */
     public const array PERSONAL_PRIVILEGES = [
         'order:read',
@@ -125,6 +126,7 @@ final readonly class StaffRoleInstaller
         'payment_method:read',
         'sales_channel:read',
         'shipping_method:read',
+        'shopbite_business_hour:read',
         'shopbite_settings:read',
         'shopbite_settings:update',
         'state_machine:read',
