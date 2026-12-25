@@ -35,16 +35,30 @@ Component.register('shopbite-holiday-detail', {
         }
     },
 
+    watch: {
+        // The router keeps this component when only the address changes, from one holiday to another or to a new one.
+        '$route.path'() {
+            if (['shopbite.holiday.detail', 'shopbite.holiday.create'].includes(this.$route.name)) {
+                this.createdComponent();
+            }
+        }
+    },
+
     created() {
         this.createdComponent();
     },
 
     methods: {
         createdComponent() {
-            if (this.$route.params.id) {
-                this.holidayId = this.$route.params.id;
+            this.holiday = null;
+            this.holidayId = this.$route.params.id ?? null;
+            this.salesChannel = null;
+            this.salesChannels = null;
+
+            if (this.holidayId) {
                 this.loadEntity();
             } else {
+                this.isLoading = false;
                 this.holiday = this.holidayRepository.create();
                 this.salesChannelRepository.search(new Shopware.Data.Criteria()).then((result) => {
                     this.salesChannels = result;
@@ -53,9 +67,15 @@ Component.register('shopbite-holiday-detail', {
         },
 
         loadEntity() {
+            const holidayId = this.holidayId;
+
             this.isLoading = true;
-            this.holidayRepository.get(this.holidayId).then((result) => {
+            this.holidayRepository.get(holidayId).then((result) => {
                 return this.salesChannelRepository.get(result.salesChannelId).then((salesChannel) => {
+                    if (this.holidayId !== holidayId) {
+                        return;
+                    }
+
                     this.salesChannel = salesChannel;
 
                     // The datepickers run in UTC: show the days the holiday closes this sales channel.
