@@ -325,7 +325,7 @@
         "properties": {
           "isCheckoutEnabled": {
             "type": "boolean",
-            "description": "Whether checkout is enabled for ShopBite"
+            "description": "Whether the shop takes orders: false while ordering is switched off or a timed pause is running (a timed pause ends by itself). Holidays and opening hours are not part of it."
           },
           "addressStreet": {
             "type": "string",

@@ -101,7 +101,7 @@ class RestaurantSettingsTest extends TestCase
         $response = $this->route->read(self::CHANNEL, $this->admin());
 
         static::assertSame(
-            ['orderingOpen' => false, 'menuCategoryId' => self::MENU, 'shippingMethods' => self::SHIPPING_METHODS],
+            ['orderingOpen' => false, 'orderingPausedUntil' => null, 'menuCategoryId' => self::MENU, 'shippingMethods' => self::SHIPPING_METHODS],
             json_decode((string) $response->getContent(), true),
         );
     }
@@ -111,7 +111,7 @@ class RestaurantSettingsTest extends TestCase
         $this->systemConfig->method('get')->willReturn(null);
 
         static::assertSame(
-            ['orderingOpen' => true, 'menuCategoryId' => self::NAVIGATION],
+            ['orderingOpen' => true, 'orderingPausedUntil' => null, 'menuCategoryId' => self::NAVIGATION],
             new RestaurantSettings($this->systemConfig)->read(self::CHANNEL, self::NAVIGATION),
         );
     }
@@ -148,7 +148,7 @@ class RestaurantSettingsTest extends TestCase
 
         $body = json_decode((string) $this->route->list($this->admin())->getContent(), true);
 
-        static::assertSame(['channels' => [self::CHANNEL => ['orderingOpen' => true, 'menuCategoryId' => self::NAVIGATION, 'shippingMethods' => self::SHIPPING_METHODS]]], $body);
+        static::assertSame(['channels' => [self::CHANNEL => ['orderingOpen' => true, 'orderingPausedUntil' => null, 'menuCategoryId' => self::NAVIGATION, 'shippingMethods' => self::SHIPPING_METHODS]]], $body);
     }
 
     public function testMenuCategoryFallsBackToTheNavigation(): void
@@ -163,8 +163,8 @@ class RestaurantSettingsTest extends TestCase
     {
         $this->channelExists(true);
         $this->systemConfig->expects($this->once())
-            ->method('set')
-            ->with(RestaurantSettings::ORDERING_OPEN, false, self::CHANNEL);
+            ->method('setMultiple')
+            ->with([RestaurantSettings::ORDERING_OPEN => false, RestaurantSettings::ORDERING_PAUSED_UNTIL => null], self::CHANNEL);
         $this->shippingMethods->expects($this->never())->method('update');
 
         $response = $this->route->update(self::CHANNEL, new Request(request: ['orderingOpen' => false]), $this->admin());
@@ -176,7 +176,7 @@ class RestaurantSettingsTest extends TestCase
     {
         $this->channelExists(true);
         $this->assigned([ShippingMethodLeadTimesTest::DELIVERY => [self::CHANNEL, self::OTHER_CHANNEL], ShippingMethodLeadTimesTest::PICKUP => [self::CHANNEL]]);
-        $this->systemConfig->expects($this->once())->method('set')
+        $this->systemConfig->expects($this->once())->method('setMultiple')
             ->willReturnCallback(fn () => static::assertTrue($this->inTransaction));
         $created = [];
         $this->assignments->method('executeStatement')->willReturnCallback(function (string $sql, array $params = []) use (&$created): int {
@@ -211,7 +211,7 @@ class RestaurantSettingsTest extends TestCase
     {
         $this->channelExists(true);
         $this->assigned([ShippingMethodLeadTimesTest::DELIVERY => [self::CHANNEL], ShippingMethodLeadTimesTest::PICKUP => [self::OTHER_CHANNEL]]);
-        $this->systemConfig->expects($this->never())->method('set');
+        $this->systemConfig->expects($this->never())->method($this->logicalOr('set', 'setMultiple'));
         $this->shippingMethods->expects($this->never())->method('update');
 
         $response = $this->route->update(self::CHANNEL, new Request(request: [
@@ -259,7 +259,7 @@ class RestaurantSettingsTest extends TestCase
     public function testUnknownSalesChannelIsNotFound(): void
     {
         $this->channelExists(false);
-        $this->systemConfig->expects($this->never())->method('set');
+        $this->systemConfig->expects($this->never())->method($this->logicalOr('set', 'setMultiple'));
 
         static::assertSame(404, $this->route->update(self::CHANNEL, new Request(request: ['orderingOpen' => true]), $this->admin())->getStatusCode());
         static::assertSame(404, $this->route->read(self::CHANNEL, $this->admin())->getStatusCode());
@@ -272,7 +272,7 @@ class RestaurantSettingsTest extends TestCase
     public function testRejectsInvalidChanges(array $body): void
     {
         $this->channelExists(true);
-        $this->systemConfig->expects($this->never())->method('set');
+        $this->systemConfig->expects($this->never())->method($this->logicalOr('set', 'setMultiple'));
 
         static::assertSame(400, $this->route->update(self::CHANNEL, new Request(request: $body), $this->admin())->getStatusCode());
     }
@@ -306,7 +306,8 @@ class RestaurantSettingsTest extends TestCase
         );
         $this->connection->method('fetchOne')->willReturn(json_encode(['shopbite_sales_channel_ids' => [self::CHANNEL]]));
         $this->systemConfig->method('get')->willReturn(null);
-        $this->systemConfig->expects($this->once())->method('set')->with(RestaurantSettings::ORDERING_OPEN, false, self::CHANNEL);
+        $this->systemConfig->expects($this->once())->method('setMultiple')
+            ->with([RestaurantSettings::ORDERING_OPEN => false, RestaurantSettings::ORDERING_PAUSED_UNTIL => null], self::CHANNEL);
 
         $context = new Context(new AdminApiSource(self::USER));
 

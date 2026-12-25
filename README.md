@@ -16,7 +16,7 @@ The ShopBite plugin extends Shopware 6 with specialized features tailored for th
 - **Checkout Enhancements**:
     - Dish line items (`type: container`): the product as first child, extras as further product children. The plugin validates the structure (product children with product ids, at most 30) and sets label and product number from the products; the ingredients to leave out come from `payload.without` (at most 20 names of up to 100 characters) or the `-<ingredient>` parts of the label, and only options of the product's property group "Hauptzutaten" are kept. Dishes carry no receipt print type, so the printer prints their label.
     - Receipt print type processing for specialized fulfillment workflows.
-    - Ordering window: a cart validator blocks Store API orders while ordering is paused for the sales channel (`isCheckoutEnabled`), on holidays and when no opening interval of today ends after now plus the lead time of the cart's shipping method (orders for later today are allowed, intervals past midnight count). Time zone: the sales channel's business time zone (Shopware 6.7.13+), else Europe/Berlin. Cart error keys: `shopbite-ordering-paused`, `shopbite-ordering-holiday`, `shopbite-ordering-closed`. An order that only these errors refuse is answered by `/store-api/checkout/order` with HTTP 400, code `CHECKOUT__CART_INVALID` and the keys in `detail` and `meta.parameters.errors`, and is logged as a notice. When a cart error of Shopware or another plugin blocks the order too, the answer is Shopware's own: same code, HTTP 500, logged as critical.
+    - Ordering window: a cart validator blocks Store API orders while ordering is paused for the sales channel (switched off with `isCheckoutEnabled`, or a timed pause is running, see [Backoffice roles and accounts](#backoffice-roles-and-accounts)), on holidays and when no opening interval of today ends after now plus the lead time of the cart's shipping method (orders for later today are allowed, intervals past midnight count). Time zone: the sales channel's business time zone (Shopware 6.7.13+), else Europe/Berlin. Cart error keys: `shopbite-ordering-paused`, `shopbite-ordering-holiday`, `shopbite-ordering-closed`. An order that only these errors refuse is answered by `/store-api/checkout/order` with HTTP 400, code `CHECKOUT__CART_INVALID` and the keys in `detail` and `meta.parameters.errors`, and is logged as a notice. When a cart error of Shopware or another plugin blocks the order too, the answer is Shopware's own: same code, HTTP 500, logged as critical.
 - **Delivery and pickup**: each shipping method carries its fulfillment (custom field) and lead time (its Shopware delivery time), see [Delivery and pickup](#delivery-and-pickup).
 - **Main variant**: `/store-api/product/{id}` names the main variant set for a product with variants in `extensions.shopbiteMainVariant` (`{"id": "<variant id>"}`, or `{"id": null}` when none is set or available), because Shopware answers with an arbitrary cheapest variant without saying so.
 - **Headless Optimized**: Designed from the ground up to work with the ShopBite Nuxt storefront and the Shopware Store API.
@@ -66,7 +66,8 @@ Ordering on/off and the lead times go through `GET/PATCH /api/_action/shopbite/s
 
 ```json
 {
-  "orderingOpen": true,
+  "orderingOpen": false,
+  "orderingPausedUntil": "2026-11-16T21:00:00+00:00",
   "menuCategoryId": "<id>",
   "shippingMethods": [
     {"id": "<id>", "name": "Lieferung", "fulfillment": "delivery", "leadTimeMinutes": 45, "leadTimeMinutesSet": true, "editable": true},
@@ -75,7 +76,18 @@ Ordering on/off and the lead times go through `GET/PATCH /api/_action/shopbite/s
 }
 ```
 
-`orderingOpen` is the channel value with the global value as fallback, `menuCategoryId` the menu root from the plugin configuration (per sales channel, else its navigation category, also returned by `/store-api/shopbite/config`), `shippingMethods` the channel's active shipping methods (see [Delivery and pickup](#delivery-and-pickup); `leadTimeMinutesSet: false` = the method has no delivery time of a known unit and the default of 30 minutes applies; `editable` = the requesting user may change the lead time, i.e. not bound to branches or every sales channel of the method is one of their branches). `PATCH` accepts `{"orderingOpen"?: bool, "leadTimes"?: {"<shippingMethodId>": minutes}}` (minutes 1 to 1440, only shipping methods assigned to this sales channel, else 400) and answers with the new read; ordering switch and lead times are written in one transaction. A lead time is the delivery time of the shipping method (see [Delivery and pickup](#delivery-and-pickup) for how it is assigned), so it changes for **every** sales channel that uses the method.
+`orderingOpen` says whether the shop takes orders now: the switch `isCheckoutEnabled` (channel value with the global value as fallback) is on and no timed pause is running. `/store-api/shopbite/config` returns the same value as `isCheckoutEnabled`. `orderingPausedUntil` is the end of a running timed pause in UTC, else null (also once the time has passed, and while the switch is off, because that pause has no end). `menuCategoryId` the menu root from the plugin configuration (per sales channel, else its navigation category, also returned by `/store-api/shopbite/config`), `shippingMethods` the channel's active shipping methods (see [Delivery and pickup](#delivery-and-pickup); `leadTimeMinutesSet: false` = the method has no delivery time of a known unit and the default of 30 minutes applies; `editable` = the requesting user may change the lead time, i.e. not bound to branches or every sales channel of the method is one of their branches). `PATCH` accepts `{"orderingOpen"?: bool, "orderingPausedUntil"?: string|null, "leadTimes"?: {"<shippingMethodId>": minutes}}` (minutes 1 to 1440, only shipping methods assigned to this sales channel, else 400) and answers with the new read; ordering switch and lead times are written in one transaction. A lead time is the delivery time of the shipping method (see [Delivery and pickup](#delivery-and-pickup) for how it is assigned), so it changes for **every** sales channel that uses the method.
+
+Ordering can be paused in two ways, always for one sales channel:
+
+| `PATCH` | Effect |
+| --- | --- |
+| `{"orderingOpen": false}` | paused until somebody reopens; replaces a timed pause |
+| `{"orderingPausedUntil": "2026-11-16T22:00:00+01:00"}` | paused until that time, then open again by itself: nothing is written or scheduled at the end |
+| `{"orderingOpen": true}` | reopens at once and removes the stored time |
+| `{"orderingPausedUntil": null}` | removes the stored time; a pause without an end stays |
+
+The time is ISO 8601 with an offset, in the future and at most 36 hours ahead (enough for a night whose last opening interval closes the next morning; use a holiday for longer closures), else 400. A time together with `orderingOpen` is a 400 as well, and a time while ordering is switched off is a 409, so a timed pause never ends one that staff started without an end. The client computes the time from the opening hours. The time is not a field of the plugin configuration: *Enable Checkout* there stays on during a timed pause, and only the settings route ends the pause early.
 
 Accounts are managed on the command line (`--help` on each command):
 

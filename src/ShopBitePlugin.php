@@ -14,6 +14,7 @@ use ShopBite\Service\CustomFieldsInstaller;
 use ShopBite\Service\FoodLabelInstaller;
 use ShopBite\Service\OrderPrinterRoleInstaller;
 use ShopBite\Service\StaffRoleInstaller;
+use ShopBite\Settings\RestaurantSettings;
 use Shopware\Core\Framework\Plugin;
 use Shopware\Core\Framework\Plugin\Context\ActivateContext;
 use Shopware\Core\Framework\Plugin\Context\DeactivateContext;
@@ -47,6 +48,11 @@ final class ShopBitePlugin extends Plugin
         }
 
         $this->getMinuteDeliveryTimes()->dropTable();
+        // Shopware removes only the values of the fields in config.xml.
+        $this->getConnection()->executeStatement(
+            'DELETE FROM system_config WHERE configuration_key = :key',
+            ['key' => RestaurantSettings::ORDERING_PAUSED_UNTIL],
+        );
         $this->getCustomFieldsInstaller()->uninstall($uninstallContext->getContext());
         $this->getOrderPrinterRoleInstaller()->uninstall($uninstallContext->getContext());
         $this->getStaffRoleInstaller()->uninstall($uninstallContext->getContext());
@@ -94,9 +100,14 @@ final class ShopBitePlugin extends Plugin
     /**
      * @psalm-suppress PossiblyNullReference The container is set before any lifecycle method runs
      */
+    private function getConnection(): Connection
+    {
+        return instance_of(Connection::class)->coerce($this->container->get(Connection::class));
+    }
+
     private function getMinuteDeliveryTimes(): MinuteDeliveryTimes
     {
-        return new MinuteDeliveryTimes(instance_of(Connection::class)->coerce($this->container->get(Connection::class)));
+        return new MinuteDeliveryTimes($this->getConnection());
     }
 
     private function getCustomFieldsInstaller(): CustomFieldsInstaller
