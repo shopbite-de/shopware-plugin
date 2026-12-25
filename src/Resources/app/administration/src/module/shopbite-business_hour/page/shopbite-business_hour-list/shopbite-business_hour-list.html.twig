@@ -13,9 +13,12 @@
             :showSelection="false"
             :columns="columns"
             :isLoading="isLoading"
+            detailRoute="shopbite.business_hour.detail"
         >
             <template #column-dayOfWeek="{ item }">
-                {{ getDayName(item.dayOfWeek) }}
+                <router-link :to="{ name: 'shopbite.business_hour.detail', params: { id: item.id } }">
+                    {{ getDayName(item.dayOfWeek) }}
+                </router-link>
             </template>
 
             <template #column-openingTime="{ item }">
