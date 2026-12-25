@@ -315,3 +315,10 @@ test('the create address after an existing holiday shows an empty form for new h
     assert.deepEqual(vm.errors, []);
     assert.deepEqual(vm.saved.map(({ id, salesChannelId }) => [id, salesChannelId]), [[undefined, 'channel'], [undefined, 'other']]);
 });
+
+test('the list leads to the edit page of a holiday: menu entry and linked first day', async () => {
+    const { template } = await mount('shopbite-holiday-list', {});
+
+    assert.match(template, /<sw-entity-listing[^>]*\sdetailRoute="shopbite\.holiday\.detail"/);
+    assert.match(template, /#column-start="\{ item \}">\s*<router-link [^>]*:to="\{ name: 'shopbite\.holiday\.detail', params: \{ id: item\.id \} \}"/);
+});
