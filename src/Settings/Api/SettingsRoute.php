@@ -121,11 +121,15 @@ final readonly class SettingsRoute
         if ($refused !== null) {
             return $refused;
         }
-        // One transaction, so a failing lead time write does not leave the ordering switch changed.
-        $this->connection->transactional(function () use ($salesChannelId, $changes, $leadTimes): void {
-            $this->settings->write($salesChannelId, $changes);
-            $this->leadTimes->write($leadTimes);
-        });
+        if ($leadTimes !== []) {
+            $this->connection->transactional(function () use ($leadTimes): void {
+                $this->leadTimes->write($leadTimes);
+            });
+        }
+        // After the lead times, so their failure leaves ordering untouched, and never inside a
+        // transaction: Shopware clears the configuration cache during the write, so a request
+        // reading before the commit would cache the old value again, for good.
+        $this->settings->write($salesChannelId, $changes);
 
         return new JsonResponse($this->readChannel($salesChannelId, $navigationCategoryId, $context, $this->branchBinding->salesChannelIds($context)));
     }

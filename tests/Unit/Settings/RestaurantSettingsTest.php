@@ -8,6 +8,7 @@ use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use ShopBite\Fulfillment\MinuteDeliveryTimes;
@@ -24,6 +25,7 @@ use Shopware\Core\Framework\Context;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityRepository;
 use Shopware\Core\System\DeliveryTime\DeliveryTimeCollection;
 use Shopware\Core\System\SystemConfig\SystemConfigService;
+use Symfony\Component\Clock\MockClock;
 use Symfony\Component\HttpFoundation\Request;
 
 #[CoversClass(RestaurantSettings::class)]
@@ -83,7 +85,7 @@ class RestaurantSettingsTest extends TestCase
             }
         });
         $this->route = new SettingsRoute(
-            new RestaurantSettings($this->systemConfig),
+            new RestaurantSettings($this->systemConfig, new MockClock('2026-11-16T17:00:00+00:00')),
             $this->connection,
             new BranchBinding($this->connection),
             new ShippingMethodLeadTimes($this->shippingMethods, $this->deliveryTimes, $this->assignments, new MinuteDeliveryTimes($this->assignments)),
@@ -172,13 +174,16 @@ class RestaurantSettingsTest extends TestCase
         static::assertSame(200, $response->getStatusCode());
     }
 
-    public function testWritesOrderingAndLeadTimesInOneTransaction(): void
+    public function testWritesOrderingAfterTheTransactionOfTheLeadTimes(): void
     {
         $this->channelExists(true);
         $this->assigned([ShippingMethodLeadTimesTest::DELIVERY => [self::CHANNEL, self::OTHER_CHANNEL], ShippingMethodLeadTimesTest::PICKUP => [self::CHANNEL]]);
-        $this->systemConfig->expects($this->once())->method('setMultiple')
-            ->willReturnCallback(fn () => static::assertTrue($this->inTransaction));
         $created = [];
+        $this->systemConfig->expects($this->once())->method('setMultiple')
+            ->willReturnCallback(function () use (&$created): void {
+                static::assertFalse($this->inTransaction, 'Shopware clears the configuration cache before the commit.');
+                static::assertSame([50, 15], $created, 'Ordering is written after the lead times.');
+            });
         $this->assignments->method('executeStatement')->willReturnCallback(function (string $sql, array $params = []) use (&$created): int {
             static::assertTrue($this->inTransaction);
             if (str_starts_with($sql, 'INSERT INTO delivery_time ')) {
@@ -205,6 +210,23 @@ class RestaurantSettingsTest extends TestCase
         $body = json_decode((string) $response->getContent(), true);
         static::assertIsArray($body);
         static::assertArrayHasKey('shippingMethods', $body);
+    }
+
+    /**
+     * @param array<string, mixed> $ordering
+     */
+    #[TestWith([['orderingOpen' => false]])]
+    #[TestWith([['orderingPausedUntil' => '2026-11-16T22:00:00+01:00']])]
+    public function testFailingLeadTimeWriteLeavesOrderingUntouched(array $ordering): void
+    {
+        $this->channelExists(true);
+        $this->assigned([ShippingMethodLeadTimesTest::DELIVERY => [self::CHANNEL]]);
+        $this->shippingMethods->method('update')->willThrowException(new \RuntimeException('lead time write failed'));
+        $this->systemConfig->expects($this->never())->method($this->logicalOr('set', 'setMultiple'));
+
+        $this->expectExceptionMessage('lead time write failed');
+
+        $this->route->update(self::CHANNEL, new Request(request: [...$ordering, 'leadTimes' => [ShippingMethodLeadTimesTest::DELIVERY => 50]]), $this->admin());
     }
 
     public function testLeadTimeOfAShippingMethodOfAnotherChannelIsRejected(): void
