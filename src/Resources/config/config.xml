@@ -11,8 +11,8 @@
             <name>isCheckoutEnabled</name>
             <label>Enable Checkout</label>
             <label lang="de-DE">Checkout aktivieren</label>
-            <helpText>It enables the checkout in the store front.</helpText>
-            <helpText lang="de-DE">Aktiviert die Bestellfunktionen</helpText>
+            <helpText>It enables the checkout in the store front. A timed pause set in the backoffice does not show here and is ended there.</helpText>
+            <helpText lang="de-DE">Aktiviert die Bestellfunktionen. Eine Pause mit Endzeit aus dem Backoffice wird hier nicht angezeigt und dort beendet.</helpText>
             <defaultValue>true</defaultValue>
         </input-field>
     </card>
