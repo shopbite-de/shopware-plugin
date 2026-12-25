@@ -90,6 +90,12 @@ class ShopBiteConfigRouteTest extends TestCase
         $this->assertSame(self::NAVIGATION, $this->load('sales-channel-id', ['isCheckoutEnabled' => true])->menuCategoryId);
     }
 
+    public function testUnsetSwitchMeansOpenLikeInTheOrderCheck(): void
+    {
+        $this->assertTrue($this->load('sales-channel-id', [])->isCheckoutEnabled);
+        $this->assertFalse($this->load('sales-channel-id', ['isCheckoutEnabled' => 'false'])->isCheckoutEnabled);
+    }
+
     public function testLoadReturnsNullForUnsetContactDetails(): void
     {
         $config = $this->load('sales-channel-id', [
@@ -139,7 +145,7 @@ class ShopBiteConfigRouteTest extends TestCase
 
         $context = $this->context('other-sales-channel-id');
 
-        $config = new ShopBiteConfigRoute($systemConfigService, $this->leadTimes())->load($context)->getObject();
+        $config = new ShopBiteConfigRoute($systemConfigService, $this->leadTimes(), new RestaurantSettings($systemConfigService))->load($context)->getObject();
 
         $this->assertSame('Hanau', $config->addressCity);
     }
@@ -157,7 +163,7 @@ class ShopBiteConfigRouteTest extends TestCase
 
         $context = $this->context($salesChannelId);
 
-        return new ShopBiteConfigRoute($systemConfigService, $leadTimes ?? $this->leadTimes())->load($context)->getObject();
+        return new ShopBiteConfigRoute($systemConfigService, $leadTimes ?? $this->leadTimes(), new RestaurantSettings($systemConfigService))->load($context)->getObject();
     }
 
     private function leadTimes(): ShippingMethodLeadTimes

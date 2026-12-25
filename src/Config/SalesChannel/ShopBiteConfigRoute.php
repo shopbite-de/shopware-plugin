@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ShopBite\Config\SalesChannel;
 
-use function Psl\Type\bool;
 use function Psl\Type\string;
 
 use ShopBite\Fulfillment\ShippingMethodLeadTimes;
@@ -23,6 +22,7 @@ final readonly class ShopBiteConfigRoute
     public function __construct(
         private SystemConfigService $systemConfigService,
         private ShippingMethodLeadTimes $leadTimes,
+        private RestaurantSettings $settings,
     ) {
     }
 
@@ -44,19 +44,16 @@ final readonly class ShopBiteConfigRoute
     {
         $salesChannelId = $context->getSalesChannelId();
 
-        $isCheckoutEnabled = $this->systemConfigService->get('ShopBitePlugin.config.isCheckoutEnabled', $salesChannelId);
+        $settings = $this->settings->read($salesChannelId, $context->getSalesChannel()->getNavigationCategoryId());
 
         return new ShopBiteConfigRouteResponse(new ShopBiteConfigStruct(
-            bool()->coerce($isCheckoutEnabled),
+            $settings['orderingOpen'],
             $this->getOptionalString('addressStreet', $salesChannelId),
             $this->getOptionalString('addressPostalCode', $salesChannelId),
             $this->getOptionalString('addressCity', $salesChannelId),
             $this->getOptionalString('telephone', $salesChannelId),
             $this->getOptionalString('googleBusinessProfileUrl', $salesChannelId),
-            RestaurantSettings::menuCategoryId(
-                $this->systemConfigService->get(RestaurantSettings::MENU_CATEGORY, $salesChannelId),
-                $context->getSalesChannel()->getNavigationCategoryId(),
-            ),
+            $settings['menuCategoryId'],
             $this->leadTimes->storefront($salesChannelId, $context->getContext()),
         ));
     }
