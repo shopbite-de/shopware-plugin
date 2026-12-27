@@ -6,6 +6,7 @@ namespace ShopBite\Tests\Unit\Checkout\Cart\Promotion;
 
 use PHPUnit\Framework\MockObject\Stub;
 use ShopBite\Checkout\Cart\Promotion\DishCartScopeDiscountPackager;
+use ShopBite\Checkout\Cart\Promotion\DishPackageRules;
 use ShopBite\Checkout\Cart\Promotion\DishPromotionProcessor;
 use Shopware\Core\Checkout\Cart\Cart;
 use Shopware\Core\Checkout\Cart\CartBehavior;
@@ -90,7 +91,7 @@ trait PromotionServices
         return new ContainerCartProcessor($this->percentagePrices(), $this->quantityPrices(), $this->createStub(CurrencyPriceCalculator::class));
     }
 
-    private function promotions(bool $decorated): CartProcessorInterface
+    private function promotions(bool $decorated, ?CartProcessorInterface $containers = null): CartProcessorInterface
     {
         $splitter = new LineItemQuantitySplitter($this->quantityPrices());
         $filters = new FilterServiceRegistry([new FilterSorterPriceAsc(), new FilterSorterPriceDesc()], [new VerticalPicker(), new HorizontalPicker()]);
@@ -109,7 +110,7 @@ trait PromotionServices
             new DiscountCompositionBuilder(),
             new AdvancedPackageFilter($filters),
             new AdvancedPackagePicker($filters),
-            new AdvancedPackageRules(),
+            $decorated ? new DishPackageRules(new AdvancedPackageRules()) : new AdvancedPackageRules(),
             $splitter,
             $this->percentagePrices(),
             $decorated ? new DishCartScopeDiscountPackager($cartPackager) : $cartPackager,
@@ -118,7 +119,7 @@ trait PromotionServices
         ), $groups);
 
         return $decorated
-            ? new DishPromotionProcessor($processor, $this->containers(), $this->amounts(), new PercentageTaxRuleBuilder())
+            ? new DishPromotionProcessor($processor, $containers ?? $this->containers(), $this->amounts(), new PercentageTaxRuleBuilder())
             : $processor;
     }
 

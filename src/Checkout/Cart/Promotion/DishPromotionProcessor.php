@@ -12,9 +12,9 @@ use Shopware\Core\Checkout\Cart\LineItem\CartDataCollection;
 use Shopware\Core\Checkout\Cart\LineItem\LineItem;
 use Shopware\Core\Checkout\Cart\Price\AmountCalculator;
 use Shopware\Core\Checkout\Cart\Price\Struct\CalculatedPrice;
-use Shopware\Core\Checkout\Cart\Processor\ContainerCartProcessor;
 use Shopware\Core\Checkout\Cart\Tax\PercentageTaxRuleBuilder;
 use Shopware\Core\Checkout\Promotion\Cart\PromotionProcessor;
+use Shopware\Core\Framework\Util\FloatComparator;
 use Shopware\Core\System\SalesChannel\SalesChannelContext;
 
 /**
@@ -36,7 +36,7 @@ final readonly class DishPromotionProcessor implements CartProcessorInterface
 {
     public function __construct(
         private CartProcessorInterface $inner,
-        private ContainerCartProcessor $containerProcessor,
+        private CartProcessorInterface $containerProcessor,
         private AmountCalculator $amountCalculator,
         private PercentageTaxRuleBuilder $taxRuleBuilder,
     ) {
@@ -54,20 +54,23 @@ final readonly class DishPromotionProcessor implements CartProcessorInterface
             return;
         }
 
-        foreach ($standIns as $standIn) {
-            $toCalculate->add($standIn);
-        }
-        // The value of the cart limits a discount and is what conditions compare.
-        $toCalculate->setPrice($this->amountCalculator->calculate(
-            $toCalculate->getLineItems()->getPrices(),
-            $toCalculate->getDeliveries()->getShippingCosts(),
-            $context,
-        ));
+        try {
+            foreach ($standIns as $standIn) {
+                $toCalculate->add($standIn);
+            }
+            // The value of the cart limits a discount and is what conditions compare.
+            $toCalculate->setPrice($this->amountCalculator->calculate(
+                $toCalculate->getLineItems()->getPrices(),
+                $toCalculate->getDeliveries()->getShippingCosts(),
+                $context,
+            ));
 
-        $this->inner->process($data, $original, $toCalculate, $context, $behavior);
-
-        foreach ($standIns as $standIn) {
-            $toCalculate->getLineItems()->remove($standIn->getId());
+            $this->inner->process($data, $original, $toCalculate, $context, $behavior);
+        } finally {
+            // A stand-in left behind would swallow the real container, which has the same id.
+            foreach ($standIns as $standIn) {
+                $toCalculate->getLineItems()->remove($standIn->getId());
+            }
         }
     }
 
@@ -86,7 +89,7 @@ final readonly class DishPromotionProcessor implements CartProcessorInterface
         $standIns = [];
         foreach ($toCalculate->getLineItems()->filterType(ContainerLineItemFactory::TYPE) as $dish) {
             $toCalculate->getLineItems()->remove($dish->getId());
-            $standIn = $this->standIn($dish);
+            $standIn = $this->standIn($dish, $context);
             if ($standIn !== null) {
                 $standIns[] = $standIn;
             }
@@ -95,7 +98,7 @@ final readonly class DishPromotionProcessor implements CartProcessorInterface
         return $standIns;
     }
 
-    private function standIn(LineItem $dish): ?LineItem
+    private function standIn(LineItem $dish, SalesChannelContext $context): ?LineItem
     {
         $price = $dish->getPrice();
         $productId = $dish->getReferencedId();
@@ -118,7 +121,7 @@ final readonly class DishPromotionProcessor implements CartProcessorInterface
             }
             $standIn->setStackable($dish->isStackable());
             $standIn->setPrice(new CalculatedPrice(
-                $price->getUnitPrice(),
+                $this->unitPrice($price, $dish->getQuantity(), $context),
                 $price->getTotalPrice(),
                 $price->getCalculatedTaxes(),
                 // A container only collects the tax rules of its children, each for the full price.
@@ -134,5 +137,23 @@ final readonly class DishPromotionProcessor implements CartProcessorInterface
         }
 
         return null;
+    }
+
+    /**
+     * Shopware calculates a discount from the price of one unit. The unit price of a container is
+     * the sum of its children's, which is not its share of the total when a child has a quantity
+     * of its own (limited stock, minimum purchase). Then it is that share, rounded down: the
+     * units together never cost more than the dish.
+     */
+    private function unitPrice(CalculatedPrice $price, int $quantity, SalesChannelContext $context): float
+    {
+        if (FloatComparator::equals($price->getUnitPrice() * (float) $quantity, $price->getTotalPrice())) {
+            return $price->getUnitPrice();
+        }
+
+        $rounding = $context->getItemRounding();
+        $step = max($rounding->getInterval(), 10.0 ** (float) -$rounding->getDecimals());
+
+        return floor(round($price->getTotalPrice() / (float) $quantity / $step, 6)) * $step;
     }
 }

@@ -8,6 +8,7 @@ use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ShopBite\Checkout\Cart\Promotion\DishCartScopeDiscountPackager;
+use ShopBite\Checkout\Cart\Promotion\DishPackageRules;
 use ShopBite\Checkout\Cart\Promotion\DishPromotionProcessor;
 use Shopware\Core\Checkout\Cart\Cart;
 use Shopware\Core\Checkout\Cart\CartBehavior;
@@ -20,6 +21,7 @@ use Shopware\Core\Checkout\Cart\Price\Struct\QuantityPriceDefinition;
 use Shopware\Core\Checkout\Cart\Rule\GoodsPriceRule;
 use Shopware\Core\Checkout\Cart\Rule\LineItemInCategoryRule;
 use Shopware\Core\Checkout\Cart\Rule\LineItemListPriceRule;
+use Shopware\Core\Checkout\Cart\Rule\LineItemOfTypeRule;
 use Shopware\Core\Checkout\Cart\Rule\LineItemPropertyRule;
 use Shopware\Core\Checkout\Cart\Rule\LineItemRule;
 use Shopware\Core\Checkout\Cart\Rule\LineItemTagRule;
@@ -27,6 +29,7 @@ use Shopware\Core\Checkout\Cart\Rule\LineItemTotalPriceRule;
 use Shopware\Core\Checkout\Cart\Rule\LineItemUnitPriceRule;
 use Shopware\Core\Checkout\Cart\Tax\PercentageTaxRuleBuilder;
 use Shopware\Core\Checkout\Promotion\Cart\PromotionCollector;
+use Shopware\Core\Checkout\Promotion\Cart\PromotionProcessor;
 use Shopware\Core\Content\Rule\RuleCollection;
 use Shopware\Core\Framework\Rule\Rule;
 
@@ -35,6 +38,7 @@ use Shopware\Core\Framework\Rule\Rule;
  * delivers them ("today") and with the decorators of this plugin ("wanted").
  */
 #[CoversClass(DishCartScopeDiscountPackager::class)]
+#[CoversClass(DishPackageRules::class)]
 #[CoversClass(DishPromotionProcessor::class)]
 class ConfiguredDishDiscountTest extends TestCase
 {
@@ -154,6 +158,9 @@ class ConfiguredDishDiscountTest extends TestCase
         yield 'property of the dish' => [new LineItemPropertyRule(['vegetarian']), true];
         yield 'option of the dish' => [new LineItemPropertyRule(['large']), true];
         yield 'property of the extra' => [new LineItemPropertyRule(['pork']), false];
+        yield 'type: product' => [new LineItemOfTypeRule(Rule::OPERATOR_EQ, LineItem::PRODUCT_LINE_ITEM_TYPE), true];
+        yield 'type: all but products' => [new LineItemOfTypeRule(Rule::OPERATOR_NEQ, LineItem::PRODUCT_LINE_ITEM_TYPE), false];
+        yield 'type: container' => [new LineItemOfTypeRule(Rule::OPERATOR_EQ, LineItem::CONTAINER_LINE_ITEM), false];
         // Conditions on the price see the price of the position, the one the guest sees.
         yield 'price from 8.50' => [new LineItemUnitPriceRule(Rule::OPERATOR_GTE, 8.5), true];
         yield 'price from 9.00' => [new LineItemUnitPriceRule(Rule::OPERATOR_GTE, 9.0), false];
@@ -276,7 +283,20 @@ class ConfiguredDishDiscountTest extends TestCase
         $this->assertSame($goods($without), $goods($with));
     }
 
-    public function testCartWithoutAPromotionIsLeftToShopware(): void
+    /**
+     * @return iterable<string, array{CartDataCollection, CartBehavior}>
+     */
+    public static function nothingToCalculate(): iterable
+    {
+        yield 'no promotion' => [new CartDataCollection(), new CartBehavior()];
+        yield 'promotions are skipped' => [
+            new CartDataCollection([PromotionProcessor::DATA_KEY => new LineItemCollection()]),
+            new CartBehavior([PromotionProcessor::SKIP_PROMOTION => true]),
+        ];
+    }
+
+    #[DataProvider('nothingToCalculate')]
+    public function testCartWithoutAPromotionToCalculateIsLeftToShopware(CartDataCollection $data, CartBehavior $behavior): void
     {
         $inner = $this->createMock(CartProcessorInterface::class);
         $inner->expects($this->once())->method('process');
@@ -285,10 +305,118 @@ class ConfiguredDishDiscountTest extends TestCase
         $cart = new Cart('test');
 
         new DishPromotionProcessor($inner, $this->containers(), $this->amounts(), new PercentageTaxRuleBuilder())
-            ->process(new CartDataCollection(), $original, $cart, $this->context(), new CartBehavior());
+            ->process($data, $original, $cart, $this->context(), $behavior);
 
         $this->assertNull($original->get('pizzas')?->getPrice(), 'not priced before its turn');
         $this->assertCount(0, $cart->getLineItems());
+    }
+
+    public function testFailureOfThePromotionsLeavesNoStandInBehind(): void
+    {
+        $inner = $this->createStub(CartProcessorInterface::class);
+        $inner->method('process')->willThrowException(new \RuntimeException('another plugin'));
+        $data = new CartDataCollection([PromotionProcessor::DATA_KEY => new LineItemCollection([$this->discount('percentage', 10)])]);
+        $original = new Cart('test');
+        $original->setLineItems(new LineItemCollection([$this->pizzas()]));
+        $cart = new Cart('test');
+
+        try {
+            new DishPromotionProcessor($inner, $this->containers(), $this->amounts(), new PercentageTaxRuleBuilder())
+                ->process($data, $original, $cart, $this->context(), new CartBehavior());
+            $this->fail('the failure is not hidden');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('another plugin', $exception->getMessage());
+        }
+        $this->assertCount(0, $cart->getLineItems());
+
+        // A decorator around the promotions that catches the failure: Shopware goes on with the containers.
+        $this->containers()->process($data, $original, $cart, $this->context(), new CartBehavior());
+        $this->assertSame(2, $cart->get('pizzas')?->getQuantity());
+        $this->assertSame(17.0, $cart->get('pizzas')->getPrice()?->getTotalPrice());
+        $this->assertCount(2, $cart->get('pizzas')->getChildren());
+    }
+
+    public function testContainerProcessorMayBeDecorated(): void
+    {
+        $containers = $this->createMock(CartProcessorInterface::class);
+        $containers->expects($this->once())->method('process')->willReturnCallback($this->containers()->process(...));
+        $data = new CartDataCollection([PromotionProcessor::DATA_KEY => new LineItemCollection([$this->discount('percentage', 10)])]);
+        $original = new Cart('test');
+        $original->setLineItems(new LineItemCollection([$this->pizzas()]));
+        $cart = new Cart('test');
+
+        $this->promotions(true, $containers)->process($data, $original, $cart, $this->context(), new CartBehavior());
+
+        $this->assertSame(-1.7, $this->discountOf($cart));
+    }
+
+    public function testDishIsNoProductForTheNextDiscount(): void
+    {
+        $cart = $this->calculate(true, [$this->pizzas(), $this->cola()], [
+            $this->discount('percentage', 10, id: 'first', payload: ['priority' => 2]),
+            $this->discount('percentage', 10, id: 'set', payload: [
+                'discountScope' => 'set',
+                'setGroups' => [['groupId' => 'group', 'packagerKey' => 'COUNT', 'value' => 2.0, 'sorterKey' => 'PRICE_ASC', 'rules' => new RuleCollection()]],
+            ]),
+        ]);
+
+        $this->assertSame(-1.95, $this->discountOf($cart, 'first'));
+        $this->assertSame(0.0, $this->discountOf($cart, 'set'));
+    }
+
+    public function testDishThatIsNoGoodDoesNotCountAsGoods(): void
+    {
+        $discount = fn (): LineItem => $this->discount('absolute', 1, requirement: new GoodsPriceRule(Rule::OPERATOR_GTE, 19.5));
+        $dish = $this->pizzas();
+        $dish->setGood(false);
+
+        $this->assertSame(-1.0, $this->discountOf($this->calculate(true, [$this->pizzas(), $this->cola()], [$discount()])));
+        $this->assertSame(0.0, $this->discountOf($this->calculate(true, [$dish, $this->cola()], [$discount()])));
+    }
+
+    public function testDishThatIsNotStackableIsLeftOutLikeAProduct(): void
+    {
+        $dish = $this->pizzas();
+        $dish->setStackable(false);
+        $plain = $this->plain('plain', 8.5, 2);
+        $plain->setStackable(false);
+
+        foreach ([$dish, $plain] as $item) {
+            $this->assertSame(-0.25, $this->discountOf($this->calculate(true, [$item, $this->cola()], [$this->discount('percentage', 10)])));
+        }
+    }
+
+    /**
+     * @return iterable<string, array{int, int, int, float, float}>
+     */
+    public static function quantitiesOfTheirOwn(): iterable
+    {
+        // quantity of the dish, of the pizza 7.00, of the extra 1.50, price of the dish, 100 % of it
+        yield 'fewer pizzas' => [2, 1, 2, 10.0, -10.0];
+        yield 'fewer extras' => [2, 2, 1, 15.5, -15.5];
+        yield 'more extras' => [1, 1, 2, 10.0, -10.0];
+        yield 'not divisible, one unit rounded down' => [3, 2, 1, 15.5, -15.48];
+    }
+
+    #[DataProvider('quantitiesOfTheirOwn')]
+    public function testDiscountNeverExceedsADishWhoseChildrenHaveOtherQuantities(int $quantity, int $pizzas, int $extras, float $price, float $wanted): void
+    {
+        // Shopware changes the quantity of a child alone when stock is limited or a minimum applies.
+        foreach (['percentage', 'absolute'] as $type) {
+            $dish = $this->pizzas($quantity);
+            foreach (['pizza' => $pizzas, 'salami' => $extras] as $id => $own) {
+                $child = $dish->getChildren()->get($id);
+                $definition = $child?->getPriceDefinition();
+                \assert($child !== null && $definition instanceof QuantityPriceDefinition);
+                $child->setQuantity($own);
+                $definition->setQuantity($own);
+            }
+            // the cola is dear enough that the value of the cart does not limit the discount
+            $cart = $this->calculate(true, [$dish, $this->plain('cola', 50)], [$this->discount($type, 100, new LineItemInCategoryRule(Rule::OPERATOR_EQ, [self::PIZZA]))]);
+
+            $this->assertSame($price, $dish->getPrice()?->getTotalPrice());
+            $this->assertSame($wanted, $this->discountOf($cart), $type);
+        }
     }
 
     public function testOrderFromBeforeKeepsItsDiscountWhenRecalculated(): void
