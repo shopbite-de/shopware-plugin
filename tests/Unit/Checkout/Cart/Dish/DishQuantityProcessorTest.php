@@ -61,6 +61,9 @@ class DishQuantityProcessorTest extends TestCase
     /** @var array<string, array<int, float>> product id => price from a quantity on */
     private array $graduated = [];
 
+    /** @var list<list<string>> product ids of each call to Shopware's product gateway */
+    private array $loaded = [];
+
     /**
      * @return iterable<string, array{int, array<string, array{int, int, int}>, int, list<string>, list<string>}>
      */
@@ -137,11 +140,7 @@ class DishQuantityProcessorTest extends TestCase
     {
         $cart = $this->calculated($this->cart($this->dish(7)));
         $this->limits = $limits;
-        // As LineItemFactoryRegistry::updateLineItem().
-        $dish = $cart->get('dish');
-        $this->assertNotNull($dish);
-        $dish->setQuantity($wanted);
-        $dish->markModified();
+        $this->changeQuantity($cart, 'dish', $wanted);
 
         $cart = $this->calculated($cart, productsChanged: true);
 
@@ -292,6 +291,87 @@ class DishQuantityProcessorTest extends TestCase
         $this->assertSettled($cart);
     }
 
+    /**
+     * @return iterable<string, array{int, int, float}>
+     */
+    public static function quantityChanges(): iterable
+    {
+        yield 'up into the next step' => [2, 3, 26.1];
+        yield 'up over two steps' => [1, 5, 42.5];
+        yield 'up within a step' => [3, 4, 34.8];
+        yield 'down into the step before' => [3, 2, 19.0];
+        yield 'down over two steps' => [6, 1, 9.5];
+    }
+
+    #[DataProvider('quantityChanges')]
+    public function testChangedQuantityReadsTheGraduatedPricesOfAllParts(int $from, int $to, float $total): void
+    {
+        $this->graduated = [self::PIZZA => [1 => 7.0, 3 => 6.5], self::SALAMI => [1 => 1.5, 3 => 1.2, 5 => 1.0]];
+        $cart = $this->calculated($this->cart($this->dish($from)));
+
+        $this->changeQuantity($cart, 'dish', $to);
+        $cart = $this->calculated($cart);
+
+        $this->assertSame($total, $cart->getPrice()->getTotalPrice());
+        $this->assertSame($this->partPrices($this->calculated($this->cart($this->dish($to)))), $this->partPrices($cart));
+        $this->assertSettled($cart);
+    }
+
+    public function testAddingADishAgainReadsTheGraduatedPriceOfTheSum(): void
+    {
+        $this->graduated = [self::SALAMI => [1 => 1.5, 3 => 1.2]];
+        $cart = $this->calculated($this->cart($this->dish(2)));
+
+        $this->add($cart, $this->dish(1));
+        $cart = $this->calculated($cart);
+
+        $this->assertSame(27.6, $cart->getPrice()->getTotalPrice());
+        $this->assertSettled($cart);
+    }
+
+    public function testDishesThatShareAnExtraHaveTheGraduatedPriceOfTheirOwnQuantity(): void
+    {
+        $this->graduated = [self::SALAMI => [1 => 1.5, 3 => 1.2]];
+        $cart = $this->calculated($this->cart($this->dish(2), $this->dish(2, 'other')));
+
+        $this->changeQuantity($cart, 'dish', 3);
+        $cart = $this->calculated($cart);
+
+        $this->assertSame(27.6, $cart->get('dish')?->getPrice()?->getTotalPrice());
+        $this->assertSame(19.0, $cart->get('other')?->getPrice()?->getTotalPrice());
+        $this->assertSettled($cart);
+    }
+
+    public function testChangedQuantityReadsAPriceThatChangedMeanwhile(): void
+    {
+        $this->graduated = [self::SALAMI => [1 => 1.5, 3 => 1.2]];
+        $cart = $this->calculated($this->cart($this->dish(2)));
+
+        $this->graduated = [self::SALAMI => [1 => 1.5, 3 => 1.1]];
+        $this->changeQuantity($cart, 'dish', 3);
+        $cart = $this->calculated($cart);
+
+        $this->assertSame(27.3, $cart->getPrice()->getTotalPrice());
+        $this->assertSettled($cart);
+    }
+
+    public function testProductsAreLoadedOnceForAChangedDishAndNotForAnUnchangedOne(): void
+    {
+        $cart = $this->calculated($this->cart($this->dish(2), $this->dish(2, 'other', [self::PIZZA])));
+
+        $this->loaded = [];
+        $cart = $this->calculated($cart);
+        $this->assertSame([], $this->loaded);
+
+        $this->changeQuantity($cart, 'dish', 3);
+        $cart = $this->calculated($cart);
+        $this->assertSame([[self::PIZZA, self::SALAMI, self::OLIVES]], $this->loaded);
+
+        $this->loaded = [];
+        $this->calculated($cart);
+        $this->assertSame([], $this->loaded);
+    }
+
     public function testPartsAreOnlyStackableForTheStockCheck(): void
     {
         $this->limits = [self::SALAMI => [1, 1, 1]];
@@ -388,6 +468,28 @@ class DishQuantityProcessorTest extends TestCase
         new DishMergeSubscriber()->addMissingExtras(new BeforeLineItemAddedEvent($item, $cart, $this->context(), $merged));
     }
 
+    /** As LineItemFactoryRegistry::updateLineItem(). */
+    private function changeQuantity(Cart $cart, string $id, int $quantity): void
+    {
+        $dish = $cart->get($id);
+        $this->assertNotNull($dish);
+        $dish->setQuantity($quantity);
+        $dish->markModified();
+    }
+
+    /**
+     * @return array<string, array{float|null, float|null}> product id => unit price, total
+     */
+    private function partPrices(Cart $cart): array
+    {
+        $prices = [];
+        foreach ($cart->get('dish')?->getChildren() ?? [] as $part) {
+            $prices[(string) $part->getReferencedId()] = [$part->getPrice()?->getUnitPrice(), $part->getPrice()?->getTotalPrice()];
+        }
+
+        return $prices;
+    }
+
     /** Shopware stores a cart without the messages it has shown. */
     private function nextRequest(Cart $cart): Cart
     {
@@ -442,7 +544,11 @@ class DishQuantityProcessorTest extends TestCase
     private function productProcessor(): ProductCartProcessor
     {
         $gateway = $this->createStub(ProductGatewayInterface::class);
-        $gateway->method('get')->willReturnCallback($this->products(...));
+        $gateway->method('get')->willReturnCallback(function (array $ids): ProductCollection {
+            $this->loaded[] = array_values(array_unique($ids));
+
+            return $this->products($ids);
+        });
 
         // No product was written since: Shopware loads only new and modified ones.
         $connection = $this->createStub(Connection::class);
