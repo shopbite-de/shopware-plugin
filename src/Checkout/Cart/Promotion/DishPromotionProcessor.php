@@ -141,9 +141,10 @@ final readonly class DishPromotionProcessor implements CartProcessorInterface
 
     /**
      * Shopware calculates a discount from the price of one unit. The unit price of a container is
-     * the sum of its children's, which is not its share of the total when a child has a quantity
-     * of its own (limited stock, minimum purchase). Then it is that share, rounded down: the
-     * units together never cost more than the dish.
+     * the sum of its children's, which would not be its share of the total if a child had a
+     * quantity of its own. A safeguard: Shopware changes the quantity of a child alone for limited
+     * stock or a minimum purchase, but refuses such a dish (HTTP 400) before it comes to this.
+     * Then the price is that share, rounded down: the units together never cost more than the dish.
      */
     private function unitPrice(CalculatedPrice $price, int $quantity, SalesChannelContext $context): float
     {

@@ -123,12 +123,12 @@ trait PromotionServices
             : $processor;
     }
 
-    private function context(string $taxState = CartPrice::TAX_STATE_GROSS): SalesChannelContext&Stub
+    private function context(string $taxState = CartPrice::TAX_STATE_GROSS, float $interval = 0.01): SalesChannelContext&Stub
     {
         $context = $this->createStub(SalesChannelContext::class);
         $context->method('getTaxState')->willReturn($taxState);
-        $context->method('getItemRounding')->willReturn(new CashRoundingConfig(2, 0.01, true));
-        $context->method('getTotalRounding')->willReturn(new CashRoundingConfig(2, 0.01, true));
+        $context->method('getItemRounding')->willReturn(new CashRoundingConfig(2, $interval, true));
+        $context->method('getTotalRounding')->willReturn(new CashRoundingConfig(2, $interval, true));
         $context->method('getTaxCalculationType')->willReturn('horizontal');
 
         return $context;
