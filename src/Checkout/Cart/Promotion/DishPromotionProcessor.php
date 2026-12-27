@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ShopBite\Checkout\Cart\Promotion;
 
+use ShopBite\Checkout\Cart\Dish\DishStandIn;
 use ShopBite\Checkout\Cart\LineItemFactoryHandler\ContainerLineItemFactory;
 use Shopware\Core\Checkout\Cart\Cart;
 use Shopware\Core\Checkout\Cart\CartBehavior;
@@ -100,43 +101,27 @@ final readonly class DishPromotionProcessor implements CartProcessorInterface
 
     private function standIn(LineItem $dish, SalesChannelContext $context): ?LineItem
     {
-        $price = $dish->getPrice();
-        $productId = $dish->getReferencedId();
-        if ($price === null || $productId === null) {
+        $standIn = DishStandIn::of($dish);
+        $price = $standIn?->getPrice();
+        if ($standIn === null || $price === null) {
             return null;
         }
 
-        foreach ($dish->getChildren() as $child) {
-            if ($child->getType() !== LineItem::PRODUCT_LINE_ITEM_TYPE || $child->getReferencedId() !== $productId) {
-                continue;
-            }
+        $standIn->setType(ContainerLineItemFactory::TYPE);
+        $standIn->setPrice(new CalculatedPrice(
+            $this->unitPrice($price, $dish->getQuantity(), $context),
+            $price->getTotalPrice(),
+            $price->getCalculatedTaxes(),
+            // A container only collects the tax rules of its children, each for the full price.
+            // Shopware calculates the tax of one unit from them, so they need their shares.
+            $this->taxRuleBuilder->buildRules($price),
+            $dish->getQuantity(),
+            $price->getReferencePrice(),
+            $price->getListPrice(),
+            $price->getRegulationPrice(),
+        ));
 
-            $standIn = clone $child;
-            $standIn->setId($dish->getId());
-            $standIn->setType(ContainerLineItemFactory::TYPE);
-            $standIn->setGood($dish->isGood());
-            $standIn->setStackable(true);
-            if ($standIn->getQuantity() !== $dish->getQuantity()) {
-                $standIn->setQuantity($dish->getQuantity());
-            }
-            $standIn->setStackable($dish->isStackable());
-            $standIn->setPrice(new CalculatedPrice(
-                $this->unitPrice($price, $dish->getQuantity(), $context),
-                $price->getTotalPrice(),
-                $price->getCalculatedTaxes(),
-                // A container only collects the tax rules of its children, each for the full price.
-                // Shopware calculates the tax of one unit from them, so they need their shares.
-                $this->taxRuleBuilder->buildRules($price),
-                $dish->getQuantity(),
-                $child->getPrice()?->getReferencePrice(),
-                $child->getPrice()?->getListPrice(),
-                $child->getPrice()?->getRegulationPrice(),
-            ));
-
-            return $standIn;
-        }
-
-        return null;
+        return $standIn;
     }
 
     /**
