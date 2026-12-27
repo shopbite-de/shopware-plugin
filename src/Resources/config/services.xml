@@ -229,6 +229,11 @@
             <argument type="service" id=".inner"/>
         </service>
 
+        <!-- Conditions that add up goods (minimum order value) count a configured dish once -->
+        <service id="ShopBite\Checkout\Cart\Rule\DishGoodsRuleSubscriber">
+            <tag name="kernel.event_subscriber"/>
+        </service>
+
         <!-- Names the configured main variant in the answer of /store-api/product/{id} -->
         <service id="ShopBite\Product\SalesChannel\MainVariantProductDetailRoute"
                  decorates="Shopware\Core\Content\Product\SalesChannel\Detail\ProductDetailRoute">
