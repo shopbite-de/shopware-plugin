@@ -30,6 +30,9 @@ use Shopware\Core\System\SalesChannel\SalesChannelContext;
  * quantity of the dish counts as sold out. The result meets every limit, so the next calculation
  * changes nothing.
  *
+ * The parts of a changed dish are loaded again like a changed plain product, because their prices
+ * may depend on the quantity.
+ *
  * @psalm-api
  */
 final readonly class DishQuantityProcessor implements CartDataCollectorInterface, CartProcessorInterface
@@ -61,6 +64,11 @@ final readonly class DishQuantityProcessor implements CartDataCollectorInterface
             // it is sold out, the first child would be an extra.
             $dish->setReferencedId($dish->getReferencedId() ?? $dish->getChildren()->first()?->getReferencedId());
             foreach ($dish->getChildren()->filterType(LineItem::PRODUCT_LINE_ITEM_TYPE) as $part) {
+                if ($dish->isModified()) {
+                    // Shopware marks only the dish when its quantity changes, and loads products
+                    // again only for marked line items: a part would keep its graduated price.
+                    $part->markModified();
+                }
                 if (!$part->isStackable()) {
                     $part->setStackable(true);
                     $fixed[] = $part;
