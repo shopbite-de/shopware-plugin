@@ -51,8 +51,15 @@ final readonly class DishQuantityProcessor implements CartDataCollectorInterface
             return;
         }
 
+        $wanted = [];
+        foreach ($original->getLineItems()->getFlat() as $item) {
+            $wanted[] = [$item, $item->getQuantity()];
+        }
         $fixed = [];
         foreach ($dishes as $dish) {
+            // Dishes added before the referenced id was set: the product is the first child. Once
+            // it is sold out, the first child would be an extra.
+            $dish->setReferencedId($dish->getReferencedId() ?? $dish->getChildren()->first()?->getReferencedId());
             foreach ($dish->getChildren()->filterType(LineItem::PRODUCT_LINE_ITEM_TYPE) as $part) {
                 if (!$part->isStackable()) {
                     $part->setStackable(true);
@@ -64,8 +71,17 @@ final readonly class DishQuantityProcessor implements CartDataCollectorInterface
         try {
             $this->inner->collect($data, $original, $context, $behavior);
 
+            $adjusted = [];
+            foreach ($wanted as [$item, $quantity]) {
+                $message = self::adjustment($item, $quantity);
+                if ($message !== null) {
+                    $adjusted[$message][] = $item;
+                }
+            }
             foreach ($dishes as $dish) {
-                $this->bringInStep($dish, $original);
+                foreach ($this->bringInStep($dish, $original) as $part) {
+                    $adjusted = self::withdraw($part, $adjusted, $original);
+                }
             }
         } finally {
             foreach ($fixed as $part) {
@@ -80,19 +96,70 @@ final readonly class DishQuantityProcessor implements CartDataCollectorInterface
         $this->inner->process($data, $original, $toCalculate, $context, $behavior);
     }
 
-    private function bringInStep(LineItem $dish, Cart $cart): void
+    /**
+     * Id of the message with which Shopware changed the quantity of a product, null when it did not.
+     */
+    private static function adjustment(LineItem $item, int $wanted): ?string
     {
+        $limit = $item->getQuantityInformation();
+        if ($limit === null || $item->getQuantity() === $wanted) {
+            return null;
+        }
+
+        return match (true) {
+            ($limit->getMaxPurchase() ?? 0) < $wanted => 'product-stock-reached',
+            $wanted < $limit->getMinPurchase() => 'min-order-quantity',
+            default => 'purchase-steps-quantity',
+        } . (string) $item->getReferencedId();
+    }
+
+    /**
+     * Takes back the message about the quantity of a part that is not in the cart any more, unless
+     * another line item has the same one.
+     *
+     * @param array<string, list<LineItem>> $adjusted message id => line items
+     *
+     * @return array<string, list<LineItem>>
+     */
+    private static function withdraw(LineItem $part, array $adjusted, Cart $cart): array
+    {
+        foreach ($adjusted as $message => $items) {
+            if (!\in_array($part, $items, true)) {
+                continue;
+            }
+            $adjusted[$message] = array_values(array_filter($items, static fn (LineItem $item): bool => $item !== $part));
+            if ($adjusted[$message] === []) {
+                $cart->getErrors()->remove($message);
+            }
+        }
+
+        return $adjusted;
+    }
+
+    /**
+     * @return list<LineItem> the parts that are not bought
+     */
+    private function bringInStep(LineItem $dish, Cart $cart): array
+    {
+        $parts = $dish->getChildren()->filterType(LineItem::PRODUCT_LINE_ITEM_TYPE);
+        if (!\in_array($dish->getReferencedId(), $parts->getReferenceIds(), true)) {
+            // The product is gone, and DishLineItemCollector takes the dish away.
+            return array_values($parts->getElements());
+        }
+
+        $gone = [];
         $wanted = $dish->getQuantity();
         $quantity = $wanted;
         $limits = [];
         $reported = [];
         // The product comes first, so an extra never costs the guest the dish.
-        foreach ($dish->getChildren()->filterType(LineItem::PRODUCT_LINE_ITEM_TYPE) as $part) {
+        foreach ($parts as $part) {
             $limit = $part->getQuantityInformation();
             if ($limit !== null) {
                 $allowed = self::allowedQuantity($wanted, [...$limits, $limit]);
                 if ($allowed === null) {
                     $dish->getChildren()->remove($part->getId());
+                    $gone[] = $part;
                     $cart->addErrors(new ProductOutOfStockError((string) $part->getReferencedId(), (string) $part->getLabel()));
 
                     continue;
@@ -115,7 +182,7 @@ final readonly class DishQuantityProcessor implements CartDataCollectorInterface
             }
         }
         if ($quantity === $wanted) {
-            return;
+            return $gone;
         }
 
         $main = $parts->first();
@@ -124,6 +191,8 @@ final readonly class DishQuantityProcessor implements CartDataCollectorInterface
             $cart->addErrors(new PurchaseStepsError((string) $main->getReferencedId(), (string) $main->getLabel(), $quantity));
         }
         $dish->setQuantity($quantity);
+
+        return $gone;
     }
 
     /**

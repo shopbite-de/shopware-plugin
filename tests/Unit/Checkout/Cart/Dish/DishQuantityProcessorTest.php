@@ -9,12 +9,15 @@ use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ShopBite\Checkout\Cart\Dish\DishLineItemCollector;
+use ShopBite\Checkout\Cart\Dish\DishLineItemException;
 use ShopBite\Checkout\Cart\Dish\DishMergeSubscriber;
 use ShopBite\Checkout\Cart\Dish\DishQuantityProcessor;
 use ShopBite\Checkout\Cart\LineItemFactoryHandler\ContainerLineItemFactory;
 use ShopBite\Tests\Unit\Checkout\Cart\Promotion\PromotionServices;
 use Shopware\Core\Checkout\Cart\Cart;
 use Shopware\Core\Checkout\Cart\CartBehavior;
+use Shopware\Core\Checkout\Cart\CartDataCollectorInterface;
+use Shopware\Core\Checkout\Cart\CartProcessorInterface;
 use Shopware\Core\Checkout\Cart\Error\ErrorCollection;
 use Shopware\Core\Checkout\Cart\Event\BeforeLineItemAddedEvent;
 use Shopware\Core\Checkout\Cart\LineItem\CartDataCollection;
@@ -26,6 +29,7 @@ use Shopware\Core\Checkout\Cart\Tax\Struct\TaxRule;
 use Shopware\Core\Checkout\Cart\Tax\Struct\TaxRuleCollection;
 use Shopware\Core\Content\Product\Cart\ProductCartProcessor;
 use Shopware\Core\Content\Product\Cart\ProductGatewayInterface;
+use Shopware\Core\Content\Product\Cart\ProductLineItemValidator;
 use Shopware\Core\Content\Product\ProductCollection;
 use Shopware\Core\Content\Product\SalesChannel\SalesChannelProductEntity;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\EntitySearchResult;
@@ -82,6 +86,9 @@ class DishQuantityProcessorTest extends TestCase
         yield 'maximum purchase' => [9, [self::SALAMI => [1, 4, 1]], 4, $all, ['product-stock-reached Salami 4']];
         yield 'quantity that only both limits together give' => [5, [self::PIZZA => [2, 100, 2], self::SALAMI => [1, 3, 1]], 2, $all, ['purchase-steps-quantity Pizza 2', 'product-stock-reached Salami 3']];
         yield 'extra that fits no quantity of the dish' => [1, [self::PIZZA => [2, 100, 1], self::SALAMI => [1, 1, 1]], 2, $withoutSalami, ['min-order-quantity Pizza 2', 'product-out-of-stock Salami']];
+        yield 'adjusted extra that then fits no quantity of the dish' => [3, [self::PIZZA => [2, 100, 1], self::SALAMI => [1, 1, 1]], 3, $withoutSalami, ['product-out-of-stock Salami']];
+        yield 'raised extra that then fits no quantity of the dish' => [1, [self::PIZZA => [1, 3, 1], self::SALAMI => [5, 100, 1]], 1, $withoutSalami, ['product-out-of-stock Salami']];
+        yield 'product sold out, extra limited' => [2, [self::PIZZA => [1, 0, 1], self::SALAMI => [1, 1, 1]], 0, [], ['product-out-of-stock Pizza']];
     }
 
     /**
@@ -155,6 +162,106 @@ class DishQuantityProcessorTest extends TestCase
         $this->assertEquals(['dish' => 3, 'other' => 2, self::PIZZA => 3], array_map(static fn (LineItem $item): int => $item->getQuantity(), $cart->getLineItems()->getElements()));
         $this->assertSame(['product-stock-reached Pizza 3'], $this->messages($cart));
         $this->assertSettled($cart);
+    }
+
+    public function testShopwareBlocksTheOrderWhileDishesTogetherExceedTheStock(): void
+    {
+        $this->limits = [self::PIZZA => [1, 3, 1]];
+        $cart = $this->calculated($this->cart($this->dish(2), $this->dish(2, 'other', [self::PIZZA])));
+        $this->assertSame([], $this->messages($cart));
+
+        new ProductLineItemValidator()->validate($cart, new ErrorCollection(), $this->context());
+
+        $this->assertSame(['product-stock-reached Pizza 3'], $this->messages($cart));
+        $this->assertTrue($cart->getErrors()->blockOrder());
+        $this->assertSame(2, $cart->get('dish')?->getQuantity());
+    }
+
+    public function testMessageStaysWhenAnotherLineItemCausedItToo(): void
+    {
+        $this->limits = [self::PIZZA => [2, 100, 1], self::SALAMI => [1, 1, 1]];
+        $plain = new LineItem(self::SALAMI, LineItem::PRODUCT_LINE_ITEM_TYPE, self::SALAMI, 2);
+        $plain->setStackable(true);
+
+        $cart = $this->calculated($this->cart($this->dish(3), $plain));
+
+        $this->assertSame(3, $cart->get('dish')?->getQuantity());
+        $this->assertSame(1, $cart->get(self::SALAMI)?->getQuantity());
+        $this->assertEqualsCanonicalizing(['product-stock-reached Salami 1', 'product-out-of-stock Salami'], $this->messages($cart));
+    }
+
+    public function testStoredDishWithoutReferencedIdGoesWithItsSoldOutProduct(): void
+    {
+        $dish = $this->dish(2);
+        $dish->setReferencedId(null);
+        $this->limits = [self::PIZZA => [1, 0, 1]];
+
+        $cart = $this->calculated($this->cart($dish));
+
+        $this->assertDish($cart, 0, []);
+        $this->assertSame(['product-out-of-stock Pizza'], $this->messages($cart));
+    }
+
+    public function testPartsAreNotStackableAfterAFailedCheck(): void
+    {
+        $dish = $this->dish(2);
+        $failing = $this->createStubForIntersectionOfInterfaces([CartDataCollectorInterface::class, CartProcessorInterface::class]);
+        $failing->method('collect')->willReturnCallback(function () use ($dish): never {
+            $this->assertTrue($dish->getChildren()->first()?->isStackable());
+            throw new \RuntimeException('no database');
+        });
+
+        try {
+            new DishQuantityProcessor($failing)->collect(new CartDataCollection(), $this->cart($dish), $this->context(), new CartBehavior());
+            $this->fail('The failure is not hidden.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('no database', $exception->getMessage());
+        }
+
+        foreach ($dish->getChildren() as $part) {
+            $this->assertFalse($part->isStackable());
+        }
+    }
+
+    public function testMergeAboveTheMaximumNumberOfPartsIsRefused(): void
+    {
+        $cart = $this->cart($this->dish(1, parts: [self::PIZZA, ...self::extras('a', 20)]));
+
+        try {
+            $this->add($cart, $this->dish(1, parts: [self::PIZZA, ...self::extras('b', 10)]));
+            $this->fail('31 parts are too many.');
+        } catch (DishLineItemException $exception) {
+            $this->assertSame(400, $exception->getStatusCode());
+        }
+        $this->assertCount(21, $cart->get('dish')?->getChildren() ?? []);
+    }
+
+    public function testMergeUpToTheMaximumNumberOfPartsKeepsEveryExtra(): void
+    {
+        $cart = $this->cart($this->dish(1, parts: [self::PIZZA, ...self::extras('a', 20)]));
+
+        $this->add($cart, $this->dish(1, parts: [self::PIZZA, ...self::extras('b', 9)]));
+
+        $this->assertCount(30, $cart->get('dish')?->getChildren() ?? []);
+    }
+
+    public function testMergeKeepsAnExtraWhoseIdIsTaken(): void
+    {
+        $cart = $this->cart($this->dish(1, parts: [self::PIZZA, self::SALAMI]));
+        $added = $this->dish(1, parts: [self::PIZZA, self::OLIVES]);
+        $added->getChildren()->get(self::OLIVES)?->setId(self::SALAMI);
+
+        $this->add($cart, $added);
+
+        $this->assertSame([self::PIZZA, self::SALAMI, self::OLIVES], array_values($cart->get('dish')?->getChildren()->getReferenceIds() ?? []));
+    }
+
+    /**
+     * @return list<string> product ids
+     */
+    private static function extras(string $prefix, int $count): array
+    {
+        return array_map(static fn (int $number): string => md5($prefix . $number), range(1, $count));
     }
 
     public function testPriceIsTheOneOfTheNewQuantity(): void
