@@ -175,7 +175,7 @@ Order custom fields `shopbite_print_requested_at` and `shopbite_printed_at` (set
 
 ## Requirements
 
-- Shopware 6.7.0 or higher
+- Shopware 6.7.3.1 or a later 6.7 release
 - PHP 8.4 or higher
 
 ## License
