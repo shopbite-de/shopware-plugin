@@ -16,6 +16,7 @@ The ShopBite plugin extends Shopware 6 with specialized features tailored for th
 - **Checkout Enhancements**:
     - Dish line items (`type: container`): the product as first child, extras as further product children. The plugin validates the structure (product children with product ids, at most 30) and sets label and product number from the products; the ingredients to leave out come from `payload.without` (at most 20 names of up to 100 characters) or the `-<ingredient>` parts of the label, and only options of the product's property group "Hauptzutaten" are kept. Dishes carry no receipt print type, so the printer prints their label.
     - Limits of a dish or an extra (clearance stock, minimum and maximum purchase, purchase steps) count for the whole dish: dish and extras always have the same quantity. It is lowered to what every part allows, or raised to a minimum purchase, and the cart carries Shopware's message with the adjusted quantity. A sold-out extra is taken out of the dish, a sold-out dish out of the cart, each with Shopware's message. When several dishes share a part and together need more than its stock, their quantities are not lowered: Shopware blocks the order with a message until the guest lowers one, as for plain products.
+    - Minimum order value: Shopware's rule conditions on the goods count a configured dish once, see [Minimum order value](#minimum-order-value).
     - Receipt print type processing for specialized fulfillment workflows.
     - Ordering window: a cart validator blocks Store API orders while ordering is paused for the sales channel (switched off with `isCheckoutEnabled`, or a timed pause is running, see [Backoffice roles and accounts](#backoffice-roles-and-accounts)), on holidays and when no opening interval of today ends after now plus the lead time of the cart's shipping method (orders for later today are allowed, intervals past midnight count). Time zone: the sales channel's business time zone (Shopware 6.7.13+), else Europe/Berlin. Cart error keys: `shopbite-ordering-paused`, `shopbite-ordering-holiday`, `shopbite-ordering-closed`. An order that only these errors refuse is answered by `/store-api/checkout/order` with HTTP 400, code `CHECKOUT__CART_INVALID` and the keys in `detail` and `meta.parameters.errors`, and is logged as a notice. When a cart error of Shopware or another plugin blocks the order too, the answer is Shopware's own: same code, HTTP 500, logged as critical.
 - **Delivery and pickup**: each shipping method carries its fulfillment (custom field) and lead time (its Shopware delivery time), see [Delivery and pickup](#delivery-and-pickup).
@@ -135,6 +136,20 @@ Shopware itself does not know the unit minute: without the plugin, every cart wi
 ```
 
 The storefront shows the earliest time per method from it, and the ordering window (see Key Features) checks the lead time of the shipping method selected in the cart. The backoffice changes the lead times through the settings route (see [Backoffice roles and accounts](#backoffice-roles-and-accounts)). The storefront caches the config route for 60 seconds and the backoffice purges it after saving settings, so changes show up within a minute at most.
+
+## Minimum order value
+
+A minimum order value or a free delivery limit is a rule on the shipping method, with Shopware's condition **Subtotal of goods (excl. discounts/fees)** (German *Zwischensumme der Warenpositionen (ohne Rabatte/Zuschläge)*, `cartGoodsPrice`). Shopware adds up a dish line item and its children, so a dish with an extra or a removed ingredient would count twice. With the plugin every dish counts once:
+
+| Condition | A dish line item counts as |
+| --- | --- |
+| Subtotal of goods, `cartGoodsPrice` | its full price, extras included |
+| Number of distinct products, `cartGoodsCount` | 1, whatever its extras and its quantity |
+| Total product quantity (units), `cartLineItemGoodsTotal` | its quantity, extras not counted |
+
+A filter on these conditions (e.g. a category) looks at the product of the dish: when it matches, the dish counts with its full price. A filter that only an extra matches does not count the dish, as for vouchers. Conditions about a product in the cart (product, category, property, manufacturer, tag) are Shopware's own and find the dish and its extras.
+
+Vouchers do not lower the subtotal of goods. Use **Cart sum of items (excl. shipping)** (`cartPositionPrice`) for a limit on what remains after vouchers; it counts dishes correctly without the plugin, too.
 
 ## Allergens and additives
 
