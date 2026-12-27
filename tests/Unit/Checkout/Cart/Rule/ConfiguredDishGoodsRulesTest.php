@@ -149,6 +149,37 @@ class ConfiguredDishGoodsRulesTest extends TestCase
         }
     }
 
+    public function testItemWithTheIdOfAPartKeepsItsQuantity(): void
+    {
+        // The extra as a position of its own: both have the id of the product. Shopware adds the
+        // quantity of the extra to the position in the cart, each time a condition is compared.
+        $cart = $this->calculate(true, [$this->plain('salami', 1.5), $this->pizzas(2)], []);
+        $scope = new CartRuleScope($cart, $this->context());
+
+        foreach (['price' => 18.5, 'count' => 2, 'quantity' => 3] as $condition => $value) {
+            $this->assertValue($value, fn (string $operator, float $value): Rule => $this->loaded(self::condition($condition, $operator, $value, null)), $scope);
+        }
+        $this->assertSame([1, 2], [$cart->get('salami')?->getQuantity(), $cart->get('pizzas')?->getQuantity()]);
+        $this->assertSame(2, $cart->get('pizzas')?->getChildren()->get('salami')?->getQuantity());
+        $this->assertSame(1.5, $cart->get('salami')?->getPrice()?->getTotalPrice());
+
+        new GoodsPriceRule(Rule::OPERATOR_GTE, 1.0)->match($scope);
+        $this->assertSame(3, $cart->get('salami')->getQuantity(), 'today');
+    }
+
+    public function testPositionsWithEqualIdsAreNotMerged(): void
+    {
+        // A cart merges equal ids when they are added, but an id can be changed later.
+        $cart = $this->calculate(true, [$this->plain('salami', 1.5), $this->pizzas(2)], []);
+        $cart->get('pizzas')?->setId('salami');
+        $scope = new CartRuleScope($cart, $this->context());
+
+        foreach (['price' => 18.5, 'count' => 2, 'quantity' => 3] as $condition => $value) {
+            $this->assertValue($value, fn (string $operator, float $value): Rule => $this->loaded(self::condition($condition, $operator, $value, null)), $scope);
+        }
+        $this->assertSame([1, 2], array_values($cart->getLineItems()->map(static fn (LineItem $item): int => $item->getQuantity())));
+    }
+
     public function testMatchingLeavesTheCartAsItIs(): void
     {
         $cart = $this->cart('mixed');

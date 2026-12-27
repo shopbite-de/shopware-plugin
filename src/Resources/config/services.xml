@@ -233,6 +233,11 @@
         <service id="ShopBite\Checkout\Cart\Rule\DishGoodsRuleSubscriber">
             <tag name="kernel.event_subscriber"/>
         </service>
+        <!-- Outside Shopware's CachedRuleLoader (-1000): cached rules may lack the wrapper -->
+        <service id="ShopBite\Checkout\Cart\Rule\DishGoodsRuleLoader"
+                 decorates="Shopware\Core\Checkout\Cart\RuleLoader" decoration-priority="-2000">
+            <argument type="service" id=".inner"/>
+        </service>
 
         <!-- Names the configured main variant in the answer of /store-api/product/{id} -->
         <service id="ShopBite\Product\SalesChannel\MainVariantProductDetailRoute"
