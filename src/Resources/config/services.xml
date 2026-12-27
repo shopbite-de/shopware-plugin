@@ -16,6 +16,15 @@
             <tag name="shopware.cart.collector" priority="4900"/>
         </service>
 
+        <!-- A limited stock or purchase quantity of one part counts for the whole dish -->
+        <service id="ShopBite\Checkout\Cart\Dish\DishQuantityProcessor"
+                 decorates="Shopware\Core\Content\Product\Cart\ProductCartProcessor">
+            <argument type="service" id=".inner"/>
+        </service>
+        <service id="ShopBite\Checkout\Cart\Dish\DishMergeSubscriber">
+            <tag name="kernel.event_subscriber"/>
+        </service>
+
         <service id="ShopBite\Config\SalesChannel\ShopBiteConfigRoute">
             <argument key="$systemConfigService" type="service" id="Shopware\Core\System\SystemConfig\SystemConfigService" />
             <argument key="$leadTimes" type="service" id="ShopBite\Fulfillment\ShippingMethodLeadTimes" />
