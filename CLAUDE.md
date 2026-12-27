@@ -26,7 +26,7 @@ vendor/bin/phpunit tests/Unit/Core/Content/Holiday/SalesChannel/HolidayRouteTest
 vendor/bin/phpunit --filter testLoad
 ```
 
-CI (`.github/workflows/ci.yml`) runs `make cs-check`, `make psalm`, `make test`, `make test-administration` against Shopware 6.7.5.1 and 6.7.17.1 on PHP 8.4. Keep code compatible with both. Each job resolves all dependencies anew for its Shopware version, so dev-tool constraints in `composer.json` must leave room for versions that accept the Symfony of 6.7.5.1 (newer php-cs-fixer releases require Symfony 7.4).
+CI (`.github/workflows/ci.yml`) runs `make cs-check`, `make psalm`, `make test`, `make test-administration` against Shopware 6.7.5.1 and 6.7.17.1 on PHP 8.4. Keep code compatible with both. The lowest supported release is 6.7.3.1 (`composer.json`, README): the first with `BeforeEntityAggregationEvent`, without which `OrderBranchFilterSubscriber` silently leaves aggregations unfiltered. Raise both when the code needs something newer: install the lowest release as CI does and run psalm and the tests. Each job resolves all dependencies anew for its Shopware version, so dev-tool constraints in `composer.json` must leave room for versions that accept the Symfony of 6.7.5.1 (newer php-cs-fixer releases require Symfony 7.4).
 
 Psalm 7 also runs on a PHP 8.5 host (Psalm 6 reported a bogus `InvalidAttribute` for every `#[\Override]` there). Without a local PHP, run the checks in the dev container:
 
