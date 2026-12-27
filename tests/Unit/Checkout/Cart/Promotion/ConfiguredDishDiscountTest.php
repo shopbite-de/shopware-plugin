@@ -387,21 +387,26 @@ class ConfiguredDishDiscountTest extends TestCase
     }
 
     /**
-     * @return iterable<string, array{int, int, int, float, float}>
+     * @return iterable<string, array{0: int, 1: int, 2: int, 3: float, 4: float, 5?: float}>
      */
     public static function quantitiesOfTheirOwn(): iterable
     {
-        // quantity of the dish, of the pizza 7.00, of the extra 1.50, price of the dish, 100 % of it
+        // quantity of the dish, of the pizza 7.00, of the extra 1.50, price of the dish, 100 % of it, rounding
         yield 'fewer pizzas' => [2, 1, 2, 10.0, -10.0];
         yield 'fewer extras' => [2, 2, 1, 15.5, -15.5];
         yield 'more extras' => [1, 1, 2, 10.0, -10.0];
         yield 'not divisible, one unit rounded down' => [3, 2, 1, 15.5, -15.48];
+        // 8.70 / 0.01 is 869.99... as a float
+        yield 'divisible, no cent lost' => [5, 6, 1, 43.5, -43.5];
+        // one unit is 3.33: 3.30, because 3 x 3.35 is more than the dish
+        yield 'rounded to 0.05' => [3, 1, 2, 10.0, -9.9, 0.05];
     }
 
     #[DataProvider('quantitiesOfTheirOwn')]
-    public function testDiscountNeverExceedsADishWhoseChildrenHaveOtherQuantities(int $quantity, int $pizzas, int $extras, float $price, float $wanted): void
+    public function testDiscountNeverExceedsADishWhoseChildrenHaveOtherQuantities(int $quantity, int $pizzas, int $extras, float $price, float $wanted, float $interval = 0.01): void
     {
-        // Shopware changes the quantity of a child alone when stock is limited or a minimum applies.
+        // A safeguard: Shopware changes the quantity of a child alone for limited stock or a minimum
+        // purchase, but refuses such a dish (HTTP 400) before promotions are calculated.
         foreach (['percentage', 'absolute'] as $type) {
             $dish = $this->pizzas($quantity);
             foreach (['pizza' => $pizzas, 'salami' => $extras] as $id => $own) {
@@ -412,7 +417,7 @@ class ConfiguredDishDiscountTest extends TestCase
                 $definition->setQuantity($own);
             }
             // the cola is dear enough that the value of the cart does not limit the discount
-            $cart = $this->calculate(true, [$dish, $this->plain('cola', 50)], [$this->discount($type, 100, new LineItemInCategoryRule(Rule::OPERATOR_EQ, [self::PIZZA]))]);
+            $cart = $this->calculate(true, [$dish, $this->plain('cola', 50)], [$this->discount($type, 100, new LineItemInCategoryRule(Rule::OPERATOR_EQ, [self::PIZZA]))], $this->context(interval: $interval));
 
             $this->assertSame($price, $dish->getPrice()?->getTotalPrice());
             $this->assertSame($wanted, $this->discountOf($cart), $type);
