@@ -215,6 +215,10 @@
                  decorates="Shopware\Core\Checkout\Promotion\Cart\Discount\ScopePackager\CartScopeDiscountPackager">
             <argument type="service" id=".inner"/>
         </service>
+        <service id="ShopBite\Checkout\Cart\Promotion\DishPackageRules"
+                 decorates="Shopware\Core\Checkout\Promotion\Cart\Discount\Filter\AdvancedPackageRules">
+            <argument type="service" id=".inner"/>
+        </service>
 
         <!-- Names the configured main variant in the answer of /store-api/product/{id} -->
         <service id="ShopBite\Product\SalesChannel\MainVariantProductDetailRoute"
