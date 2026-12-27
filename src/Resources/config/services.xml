@@ -203,6 +203,19 @@
             <argument type="service" id=".inner"/>
         </service>
 
+        <!-- Promotions see configured dishes (containers), discounts on the cart take them with their full price -->
+        <service id="ShopBite\Checkout\Cart\Promotion\DishPromotionProcessor"
+                 decorates="Shopware\Core\Checkout\Promotion\Cart\PromotionProcessor">
+            <argument type="service" id=".inner"/>
+            <argument type="service" id="Shopware\Core\Checkout\Cart\Processor\ContainerCartProcessor"/>
+            <argument type="service" id="Shopware\Core\Checkout\Cart\Price\AmountCalculator"/>
+            <argument type="service" id="Shopware\Core\Checkout\Cart\Tax\PercentageTaxRuleBuilder"/>
+        </service>
+        <service id="ShopBite\Checkout\Cart\Promotion\DishCartScopeDiscountPackager"
+                 decorates="Shopware\Core\Checkout\Promotion\Cart\Discount\ScopePackager\CartScopeDiscountPackager">
+            <argument type="service" id=".inner"/>
+        </service>
+
         <!-- Names the configured main variant in the answer of /store-api/product/{id} -->
         <service id="ShopBite\Product\SalesChannel\MainVariantProductDetailRoute"
                  decorates="Shopware\Core\Content\Product\SalesChannel\Detail\ProductDetailRoute">
