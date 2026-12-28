@@ -10,6 +10,11 @@
             <tag name="shopware.cart.line_item.factory"/>
         </service>
 
+        <!-- Parts of dishes have ids of their own in the whole cart, before anything looks at them -->
+        <service id="ShopBite\Checkout\Cart\Dish\DishPartIdCollector">
+            <tag name="shopware.cart.collector" priority="5100"/>
+        </service>
+
         <!-- Label and payload of dishes from the products, after Shopware's product collector (5000) -->
         <service id="ShopBite\Checkout\Cart\Dish\DishLineItemCollector">
             <argument type="service" id="sales_channel.product.repository"/>

@@ -11,6 +11,7 @@ use PHPUnit\Framework\TestCase;
 use ShopBite\Checkout\Cart\Dish\DishLineItemCollector;
 use ShopBite\Checkout\Cart\Dish\DishLineItemException;
 use ShopBite\Checkout\Cart\Dish\DishMergeSubscriber;
+use ShopBite\Checkout\Cart\Dish\DishPartIdCollector;
 use ShopBite\Checkout\Cart\Dish\DishQuantityProcessor;
 use ShopBite\Checkout\Cart\LineItemFactoryHandler\ContainerLineItemFactory;
 use ShopBite\Tests\Unit\Checkout\Cart\Promotion\PromotionServices;
@@ -524,6 +525,7 @@ class DishQuantityProcessorTest extends TestCase
 
         $data = new CartDataCollection();
         for ($round = 0; $round < 2; ++$round) {
+            new DishPartIdCollector()->collect($data, $original, $context, $behavior);
             $products->collect($data, $original, $context, $behavior);
             $dishes->collect($data, $original, $context, $behavior);
 
