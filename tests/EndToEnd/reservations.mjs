@@ -105,7 +105,7 @@ const history = (reservation) => Number(sql(`SELECT COUNT(*) FROM state_machine_
 // ---- off
 for (const [method, path, body] of [
   ['GET', '/tables'], ['PUT', '/tables', { revision: 0, rooms: [] }], ['GET', `?day=${FREE}`], ['GET', `/free-tables?people=2&startsAt=${encodeURIComponent(at(FREE, '19:00'))}`],
-  ['POST', '', entry(at(FREE, '19:00'))], ['POST', `/${id()}/cancel`, { revision: 1 }],
+  ['POST', '', entry(at(FREE, '19:00'))], ['POST', `/${id()}/cancel`, { revision: 1 }], ['POST', `/${id()}/change`, { revision: 1, people: 3 }],
 ]) {
   equal(`off: ${method} ${path.split('?')[0]}`, seen(await manager(method, base + path, body)), [409, 'SHOPBITE__RESERVATIONS_OFF'])
 }
@@ -174,7 +174,7 @@ const twice = async (name, reservation, stepName, state, more = {}) => {
 let visit = (await enter(minutesAgo(30), { tableIds: [T1] })).json
 const confirmed = visit
 visit = await twice('seat', visit, 'seat', 'seated')
-equal('seat: who did it', [visit.state, visit.stateChangedBy, visit.steps], ['seated', 'Desk Test', ['no-show', 'free', 'move']])
+equal('seat: who did it', [visit.state, visit.stateChangedBy, visit.steps], ['seated', 'Desk Test', ['no-show', 'free', 'move', 'change']])
 equal('late cancel: the guests have come', (({ status, code, meta }) => [status, code, meta.reservation.state])(await step(confirmed, 'cancel')), [409, 'SHOPBITE__RESERVATION_CHANGED', 'seated'])
 equal('cancel of seated guests', seen(await step(visit, 'cancel')), [409, 'SHOPBITE__RESERVATION_STEP_NOT_POSSIBLE'])
 visit = await twice('take back seated', visit, 'no-show', 'confirmed')
@@ -253,7 +253,7 @@ sql(`INSERT INTO acl_role (id, name, privileges, created_at) VALUES (UNHEX('${NO
   UPDATE acl_user_role SET acl_role_id = UNHEX('${NO_PRIVILEGE}') WHERE user_id = (SELECT id FROM \`user\` WHERE first_name = 'Nobody' ORDER BY created_at DESC LIMIT 1)`)
 for (const [method, path, body] of [
   ['GET', '/settings'], ['PATCH', '/settings', { reservations: 'off' }], ['GET', '/tables'], ['PUT', '/tables', { revision: 3, rooms: [] }], ['GET', `?day=${FREE}`],
-  ['GET', `/free-tables?reservationId=${walkIn.id}`], ['POST', '', entry(at(FREE, '03:00'))], ['POST', `/${walkIn.id}/cancel`, { revision: 1 }],
+  ['GET', `/free-tables?reservationId=${walkIn.id}`], ['POST', '', entry(at(FREE, '03:00'))], ['POST', `/${walkIn.id}/cancel`, { revision: 1 }], ['POST', `/${walkIn.id}/change`, { revision: 1, name: 'x' }],
 ]) {
   equal(`without the privilege: ${method} ${path.split('?')[0]}`, seen(await nobody(method, base + path, body)), [403, 'FRAMEWORK__MISSING_PRIVILEGE_ERROR'])
 }
@@ -267,6 +267,7 @@ equal('other branch: day', seen(await other('GET', `${base}?day=${FREE}`)), bran
 equal('other branch: free tables', seen(await other('GET', `${base}/free-tables?reservationId=${target.id}`)), branch)
 equal('other branch: entry', seen(await enter(at(FREE, '03:00'), {}, other)), branch)
 equal('other branch: step', seen(await step(target, 'cancel', {}, other)), branch)
+equal('other branch: change', seen(await step(target, 'change', { name: 'x' }, other)), branch)
 equal('other branch: a foreign id below the own branch', seen(await other('POST', `_action/shopbite/reservations/${B}/${target.id}/cancel`, { revision: 1 })), [404, 'SHOPBITE__RESERVATION_NOT_FOUND'])
 for (const [name, by] of [['staff', desk], ['management', manager], ['other branch', other], ['administrator', admin]]) {
   for (const [route, ...request] of [
@@ -343,7 +344,7 @@ tablesNow = await free_(`people=2&startsAt=${encodeURIComponent(at(FREE, '19:00'
 equal('stay longer: no mark for another day', [tablesNow.suggestedTableIds, tablesNow.freeTables[0].stillSeated], [[T1], null])
 equal('stay longer: the table can be given away', (await enter(inMinutes(5), { tableIds: [T1] })).status, 201)
 sitting = (await desk('GET', `${base}?day=${sitting.day}`)).json.reservations.find((reservation) => reservation.id === sitting.id)
-equal('stay longer: possible steps', sitting.steps, ['no-show', 'free', 'move'])
+equal('stay longer: possible steps', sitting.steps, ['no-show', 'free', 'move', 'change'])
 equal('stay longer: they can be moved', (await step(sitting, 'move', { tableIds: [T3] })).json.tables?.[0].id, T3)
 clear()
 let missed = (await step((await enter(minutesAgo(80), { tableIds: [T1] })).json, 'no-show')).json
@@ -351,6 +352,117 @@ equal('no-show: can still come', missed.steps, ['seat'])
 shift(missed, 30)
 missed = (await desk('GET', `${base}?day=${missed.day}`)).json.reservations[0]
 equal('no-show, time over: no step', [missed.steps, ...seen(await step(missed, 'seat'))], [[], 400, 'SHOPBITE__RESERVATION_OVER'])
+
+// ---- change: more or fewer people, other texts. 2 people take 90 minutes, 3 and 4 take 120, 5 to 8 take 150
+clear()
+let call = (await enter(at(FREE, '19:00'), { tableIds: [T2] })).json
+const shown = ({ people, name, phone, note, startsAt, endsAt, tables, revision: revision_ }) => [people, name, phone, note, startsAt, endsAt, tables.map((one) => one.name).join(), revision_]
+call = await twice('change of the texts', call, 'change', 'confirmed', { name: `  ${GUEST}\u202e\n B `, phone: '', note: 'Child seat' })
+equal('change: only the texts, cleaned as in an entry', shown(call), [2, `${GUEST} B`, null, 'Child seat', at(FREE, '19:00'), at(FREE, '20:30'), 'T2', 2])
+call = await twice('change of the number', call, 'change', 'confirmed', { people: 4 })
+equal('change: four stay longer at the same table', shown(call), [4, `${GUEST} B`, null, 'Child seat', at(FREE, '19:00'), at(FREE, '21:00'), 'T2', 3])
+const stale = call
+call = await twice('change of everything', call, 'change', 'confirmed', { people: 3, name: GUEST, phone: PHONE, note: null, startsAt: at(LIMITED, '20:00'), tableIds: [T3] })
+equal('change: everything in one request', [...shown(call), call.day], [3, GUEST, PHONE, null, at(LIMITED, '20:00'), at(LIMITED, '22:00'), 'T3', 4, LIMITED])
+const older = await step(stale, 'change', { name: 'Late' })
+equal('change with an old revision', [...seen(older), older.meta.reservation], [409, 'SHOPBITE__RESERVATION_CHANGED', call])
+const stays = async (name, request, expected) => {
+  const answer = await step(call, 'change', request)
+  equal(name, seen(answer), expected)
+  equal(`${name}: nothing is changed`, (await desk('GET', `${base}?day=${LIMITED}`)).json.reservations, [call])
+  return answer
+}
+await stays('change to a holiday', { people: 4, startsAt: at(HOLIDAY, '19:00') }, [400, 'SHOPBITE__RESERVATION_HOLIDAY'])
+await stays('change to a time outside the opening hours', { people: 4, startsAt: at(LIMITED, '23:00') }, [400, 'SHOPBITE__RESERVATION_CLOSED'])
+await stays('change to a time that is over', { people: 4, startsAt: minutesAgo(600) }, [400, 'SHOPBITE__RESERVATION_OVER'])
+await stays('change without anything to change', {}, [400, 'SHOPBITE__RESERVATION_INVALID'])
+await stays('change of a text that is too long', { people: 4, note: 'x'.repeat(201) }, [400, 'SHOPBITE__RESERVATION_INVALID'])
+const crowd = await stays('change to more people than the table holds', { people: 5 }, [409, 'SHOPBITE__RESERVATION_NO_TABLE'])
+equal('change to more people: the free tables', [crowd.meta.suggestedTableIds, names(crowd.meta)], [[], ['T1', 'T2', 'T3']])
+const five = await desk('GET', `${base}/free-tables?reservationId=${call.id}&people=5&step=change`)
+equal('free tables for a change: as long as it will be', [five.json.endsAt, five.json.freeTables], [at(LIMITED, '22:30'), crowd.meta.freeTables])
+call = await twice('change to two tables', call, 'change', 'confirmed', { people: 5, tableIds: [T2, T3] })
+call = await twice('change within two tables', call, 'change', 'confirmed', { people: 8 })
+await stays('change to more people than two tables hold', { people: 9 }, [409, 'SHOPBITE__RESERVATION_NO_TABLE'])
+call = await twice('change to more people than two tables hold, on purpose', call, 'change', 'confirmed', { people: 9, tableIds: [T3, T2] })
+call = await twice('change to fewer people', call, 'change', 'confirmed', { people: 1 })
+equal('change to fewer people: shorter, at the same tables', shown(call).slice(4, 7), [at(LIMITED, '20:00'), at(LIMITED, '21:30'), 'T2,T3'])
+const nextVisit = (await enter(at(LIMITED, '21:30'), { tableIds: [T2] })).json
+const meets = await step(call, 'change', { people: 3 })
+equal('change: the longer visit meets the next one', [...seen(meets), meets.meta.tableIds, meets.meta.suggestedTableIds, names(meets.meta)], [409, 'SHOPBITE__RESERVATION_TABLE_TAKEN', [T2], [T3], ['T1', 'T3']])
+equal('change: another name needs no table', (await step(call, 'change', { name: GUEST + ' C', people: 1, tableIds: [T2, T3] })).status, 200)
+equal('change: the longer visit at the suggested table', shown((await step({ ...call, revision: call.revision + 1 }, 'change', { people: 3, tableIds: meets.meta.suggestedTableIds })).json).slice(5, 7), [at(LIMITED, '22:00'), 'T3'])
+for (const [name, state] of [['cancel', 'cancelled'], ['seat', 'seated']]) {
+  let done = (await step((await enter(at(FREE, '10:00'))).json, name)).json
+  if (state === 'seated') done = (await step(done, 'free')).json
+  equal(`change when ${state}${state === 'seated' ? ' and freed' : ''}`, [...seen(await step(done, 'change', { people: 1 })), done.steps], [409, 'SHOPBITE__RESERVATION_STEP_NOT_POSSIBLE', []])
+}
+const missing = (await step((await enter(minutesAgo(5))).json, 'no-show')).json
+equal('change after a no-show', [...seen(await step(missing, 'change', { people: 1 })), missing.steps], [409, 'SHOPBITE__RESERVATION_STEP_NOT_POSSIBLE', ['seat']])
+
+clear()
+sitting = await seat(minutesAgo(60), T2)
+const start = Date.parse(sitting.startsAt)
+const planned = ({ endsAt }) => (Date.parse(endsAt) - start) / 60_000
+sitting = await twice('change of seated guests', sitting, 'change', 'seated', { people: 4, note: 'Child seat' })
+equal('change of seated guests: the end counts from their start', planned(sitting), 120)
+equal('change of seated guests: who seated them stays', [sitting.stateChangedBy, history(sitting)], ['Desk Test', 1])
+equal('change of seated guests to another time', seen(await step(sitting, 'change', { people: 3, startsAt: inMinutes(30) })), [409, 'SHOPBITE__RESERVATION_STEP_NOT_POSSIBLE'])
+await enter(inMinutes(60), { tableIds: [T2] })
+equal('change of seated guests: they meet the next visit', seen(await step(sitting, 'change', { people: 5, tableIds: [T2] })), [409, 'SHOPBITE__RESERVATION_TABLE_TAKEN'])
+sitting = await twice('change of seated guests to other tables', sitting, 'change', 'seated', { people: 5, tableIds: [T3, T1] })
+equal('change of seated guests: tables and end', [planned(sitting), sitting.tables.map(({ id: table_ }) => table_)], [150, [T1, T3]])
+sitting = await twice('change of seated guests to fewer', sitting, 'change', 'seated', { people: 2 })
+shift(sitting, 60)
+equal('change after the planned end: the table was given away', (await enter(inMinutes(5), { tableIds: [T3] })).status, 201)
+sitting = await twice('change of a name after the planned end', sitting, 'change', 'seated', { name: GUEST + ' D' })
+equal('change after the planned end: staying on needs the table', seen(await step(sitting, 'change', { people: 5, tableIds: [T3] })), [409, 'SHOPBITE__RESERVATION_TABLE_TAKEN'])
+
+clear()
+await manager('PATCH', `${base}/settings`, { durations: [{ upToPeople: 4, minutes: 60 }, { upToPeople: null, minutes: 180 }] })
+let lasting = (await enter(at(FREE, '19:00'), { tableIds: [T2] })).json
+await manager('PATCH', `${base}/settings`, { durations: [{ upToPeople: 2, minutes: 90 }, { upToPeople: 4, minutes: 120 }, { upToPeople: 8, minutes: 150 }, { upToPeople: null, minutes: 180 }] })
+lasting = (await step(lasting, 'change', { people: 2, name: GUEST + ' E' })).json
+equal('change of the settings: the same number keeps its length', lasting.endsAt, at(FREE, '20:00'))
+equal('change of the settings: another number takes the new length', (await step(lasting, 'change', { people: 1 })).json.endsAt, at(FREE, '20:30'))
+
+// ---- change, move and new entries at once
+const OVERLAPS = `SELECT COUNT(*) FROM shopbite_reservation r JOIN shopbite_reservation_table_assignment a ON a.reservation_id = r.id
+  JOIN shopbite_reservation_table_assignment b ON b.table_id = a.table_id AND b.reservation_id > a.reservation_id JOIN shopbite_reservation o ON o.id = b.reservation_id
+  WHERE r.starts_at < o.ends_at AND o.starts_at < r.ends_at`
+clear()
+results = []
+for (let round = 0; round < 24; round += 3) {
+  // For T3 at the same time: a change, a move and an entry. Any one of them excludes the others.
+  const [one, two] = [(await enter(at(openDays[0], clock(round)), { tableIds: [T1] })).json, (await enter(at(openDays[0], clock(round)), { tableIds: [T2] })).json]
+  results.push(tally(await Promise.all([
+    step(one, 'change', { people: 4, tableIds: [T3] }), step(two, 'move', { tableIds: [T3] }), enter(at(openDays[0], clock(round)), { tableIds: [T3] }), step(one, 'change', { people: 4, tableIds: [T3] }),
+  ])).replace('201', '200'))
+}
+check('race: change (sent twice), move and entry for one table, 8 rounds, one of them gets it', results.every((result) => ['200,200,409,409', '200,409,409,409'].includes(result)), results)
+results = []
+for (let round = 0; round < 24; round += 3) {
+  // The visit gets longer while others want the half hour after it.
+  const [one, two] = [(await enter(at(openDays[1], clock(round)), { tableIds: [T2] })).json, (await enter(at(openDays[1], clock(round)), { tableIds: [T3] })).json]
+  const after = at(openDays[1], clock(round)).replace(`T${clock(round)}`, `T${String(round + 1).padStart(2, '0')}:30`)
+  results.push(tally(await Promise.all([step(one, 'change', { people: 4 }), step(two, 'move', { startsAt: after, tableIds: [T2] }), enter(after, { tableIds: [T2] }), enter(after, { tableIds: [T2] })])).replace('201', '200'))
+}
+equal('race: a longer visit, a move and two entries for the time after it, 8 rounds, one of them gets it', [...new Set(results)], ['200,409,409,409'])
+results = []
+for (let round = 0; round < 24; round += 3) {
+  const one = (await enter(at(openDays[2], clock(round)), { tableIds: [T2] })).json
+  const answers = await Promise.all([step(one, 'change', { people: 3 }), step(one, 'change', { people: 4 }), step(one, 'change', { name: GUEST + ' F' }), step(one, 'cancel')])
+  results.push(tally(answers))
+}
+equal('race: different changes and a cancel of one reservation, 8 rounds, one happens', [...new Set(results)], ['200,409,409,409'])
+results = []
+for (let round = 0; round < 24; round += 3) {
+  const one = (await enter(at(openDays[3], clock(round)), { tableIds: [T2] })).json
+  const answers = await Promise.all(Array.from({ length: parallel }, () => step(one, 'change', { people: 4, note: 'Child seat' })))
+  results.push(`${tally(answers)} ${[...new Set(answers.map(({ json }) => json.revision))]}`)
+}
+equal('race: the same change at once is carried out once', [...new Set(results)], [`${Array(parallel).fill(200).join()} 2`])
+equal('race: after the changes nothing overlaps in the database', sql(OVERLAPS), '0')
 
 // ---- a table that is switched off keeps its reservations
 clear()

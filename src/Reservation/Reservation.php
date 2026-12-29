@@ -44,6 +44,14 @@ final readonly class Reservation
     }
 
     /**
+     * How many people the tables of the reservation have room for together.
+     */
+    public function seats(): int
+    {
+        return array_sum(array_map(static fn (DiningTable $table): int => $table->maxPeople, $this->tables));
+    }
+
+    /**
      * The shape of the README.
      *
      * @return array<string, mixed>

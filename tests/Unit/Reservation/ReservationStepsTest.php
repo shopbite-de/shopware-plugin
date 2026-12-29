@@ -52,6 +52,7 @@ class ReservationStepsTest extends TestCase
             'no-show' => [$apply, $apply, $no, $same, $no],
             'free' => [$no, $apply, $same, $no, $no],
             'move' => [$apply, $no, $no, $no, $no],
+            'change' => [$apply, $apply, $no, $no, $no],
         ];
         foreach ($table as $step => $cells) {
             foreach (['confirmed', 'seated', 'freed', 'no_show', 'cancelled'] as $index => $column) {
@@ -63,9 +64,61 @@ class ReservationStepsTest extends TestCase
     #[DataProvider('cells')]
     public function testTable(string $column, Step $step, StepDecision $expected): void
     {
-        $request = new StepRequest($step, self::PRESENT, $step === Step::Move ? new \DateTimeImmutable(self::OTHER_TIME) : null);
+        $request = match ($step) {
+            Step::Move => self::move(self::OTHER_TIME),
+            Step::Change => self::change(['people' => 5]),
+            default => new StepRequest($step, self::PRESENT),
+        };
 
         self::assertSame($expected, $this->decide(self::reservation($column), $request));
+    }
+
+    /**
+     * One thing that differs from the stored reservation, next to others that do not.
+     *
+     * @return iterable<string, array{array{people?: int, name?: string, phone?: ?string, note?: ?string}}>
+     */
+    public static function details(): iterable
+    {
+        yield 'people' => [['people' => 5]];
+        yield 'name' => [['people' => 4, 'name' => 'Anna Beispiel']];
+        yield 'phone' => [['name' => 'Anna Muster', 'phone' => '123']];
+        // The same number, but another text.
+        yield 'phone with a zero' => [['phone' => '0123.0']];
+        yield 'phone removed' => [['phone' => null]];
+        yield 'note' => [['phone' => '0123', 'note' => 'Child seat']];
+    }
+
+    /**
+     * @param array{people?: int, name?: string, phone?: ?string, note?: ?string} $details
+     */
+    #[DataProvider('details')]
+    public function testEachDetailIsAChange(array $details): void
+    {
+        foreach (['confirmed', 'seated'] as $column) {
+            self::assertSame(StepDecision::Apply, $this->decide(self::reservation($column), self::change($details)));
+            self::assertSame(StepDecision::Changed, $this->decide(self::reservation($column), self::change($details, revision: self::PRESENT - 1)));
+        }
+    }
+
+    public function testAChangeToWhatIsThereIsNone(): void
+    {
+        $all = ['people' => 4, 'name' => 'Anna Muster', 'phone' => '0123', 'note' => null];
+        foreach (['confirmed', 'seated'] as $column) {
+            self::assertSame(StepDecision::Same, $this->decide(self::reservation($column), self::change($all, self::START, ['a'], 1)));
+        }
+        foreach (['freed', 'no_show', 'cancelled'] as $column) {
+            self::assertSame(StepDecision::NotPossible, $this->decide(self::reservation($column), self::change($all)));
+        }
+    }
+
+    public function testAChangeCanMoveTheReservationToo(): void
+    {
+        self::assertSame(StepDecision::Apply, $this->decide(self::reservation('confirmed'), self::change(['people' => 5], self::OTHER_TIME, ['b'])));
+        self::assertSame(StepDecision::Apply, $this->decide(self::reservation('confirmed'), self::change(['people' => 4], self::OTHER_TIME)));
+        self::assertSame(StepDecision::Apply, $this->decide(self::reservation('confirmed'), self::change(['people' => 4], tables: ['b'])));
+        self::assertSame(StepDecision::Apply, $this->decide(self::reservation('seated'), self::change(['people' => 5], self::START, ['b'])));
+        self::assertSame(StepDecision::NotPossible, $this->decide(self::reservation('seated'), self::change(['people' => 5], self::OTHER_TIME)));
     }
 
     public function testEveryStateAndStepOfTheStateMachineIsInTheTable(): void
@@ -139,6 +192,8 @@ class ReservationStepsTest extends TestCase
         yield 'free' => [self::reservation('freed', Step::Free), new StepRequest(Step::Free, $seen)];
         yield 'move to a time' => [self::reservation('confirmed', Step::Move), self::move(self::START, revision: $seen)];
         yield 'move to a table' => [self::reservation('confirmed', Step::Move, ['b']), self::move(tables: ['b'], revision: $seen)];
+        yield 'change' => [self::reservation('confirmed', Step::Change, ['b']), self::change(['people' => 4, 'phone' => '0123'], self::START, ['b'], $seen)];
+        yield 'change of seated guests' => [self::reservation('seated', Step::Change), self::change(['note' => null], revision: $seen)];
         yield 'move of seated guests' => [self::reservation('seated', Step::Move, ['b']), self::move(tables: ['b'], revision: $seen)];
     }
 
@@ -162,6 +217,8 @@ class ReservationStepsTest extends TestCase
         yield 'an older no-show after the undo' => [self::reservation('confirmed', Step::NoShow), new StepRequest(Step::NoShow, 3)];
         yield 'move arrives after another move' => [self::reservation('confirmed', Step::Move), self::move(self::OTHER_TIME, revision: 3)];
         yield 'two people move to different tables' => [self::reservation('confirmed', Step::Move, ['b']), self::move(tables: ['c'], revision: 4)];
+        yield 'two people change different things' => [self::reservation('confirmed', Step::Change), self::change(['name' => 'Anna Beispiel'], revision: 4)];
+        yield 'change arrives after they have left' => [self::reservation('freed', Step::Free), self::change(['people' => 4], revision: 4)];
         yield 'free, but seated was taken back' => [self::reservation('confirmed', Step::NoShow), new StepRequest(Step::Free, 4)];
         yield 'a revision from the future' => [self::reservation('confirmed'), new StepRequest(Step::Cancel, 6)];
     }
@@ -192,14 +249,14 @@ class ReservationStepsTest extends TestCase
      */
     public static function possibleSteps(): iterable
     {
-        yield 'confirmed, before' => ['confirmed', self::BEFORE, ['cancel', 'seat', 'move']];
-        yield 'confirmed, from the start on' => ['confirmed', self::DURING, ['cancel', 'seat', 'no-show', 'move']];
-        yield 'seated' => ['seated', self::DURING, ['no-show', 'free', 'move']];
+        yield 'confirmed, before' => ['confirmed', self::BEFORE, ['cancel', 'seat', 'move', 'change']];
+        yield 'confirmed, from the start on' => ['confirmed', self::DURING, ['cancel', 'seat', 'no-show', 'move', 'change']];
+        yield 'seated' => ['seated', self::DURING, ['no-show', 'free', 'move', 'change']];
         yield 'freed' => ['freed', self::DURING, []];
         yield 'no-show' => ['no_show', self::DURING, ['seat']];
         yield 'cancelled' => ['cancelled', self::DURING, []];
-        yield 'confirmed, after the planned end' => ['confirmed', self::AFTER, ['cancel', 'seat', 'no-show', 'move']];
-        yield 'seated, after the planned end' => ['seated', self::AFTER, ['no-show', 'free', 'move']];
+        yield 'confirmed, after the planned end' => ['confirmed', self::AFTER, ['cancel', 'seat', 'no-show', 'move', 'change']];
+        yield 'seated, after the planned end' => ['seated', self::AFTER, ['no-show', 'free', 'move', 'change']];
         yield 'no-show, after the planned end' => ['no_show', self::AFTER, []];
     }
 
@@ -214,6 +271,15 @@ class ReservationStepsTest extends TestCase
     private static function move(?string $startsAt = null, ?array $tables = null, int $revision = self::PRESENT): StepRequest
     {
         return new StepRequest(Step::Move, $revision, $startsAt === null ? null : new \DateTimeImmutable($startsAt), $tables);
+    }
+
+    /**
+     * @param array{people?: int, name?: string, phone?: ?string, note?: ?string} $details
+     * @param list<string>|null                                                   $tables
+     */
+    private static function change(array $details, ?string $startsAt = null, ?array $tables = null, int $revision = self::PRESENT): StepRequest
+    {
+        return new StepRequest(Step::Change, $revision, $startsAt === null ? null : new \DateTimeImmutable($startsAt), $tables, $details);
     }
 
     /**
@@ -234,7 +300,7 @@ class ReservationStepsTest extends TestCase
             $column === 'freed' ? $start->modify('+1 hour') : null,
             4,
             'Anna Muster',
-            null,
+            '0123',
             null,
             array_map(static fn (string $id): DiningTable => new DiningTable($id, 'T', 'r', 'R', 1, 4, true), $tables),
             $start->modify('-1 day'),
