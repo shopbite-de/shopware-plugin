@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ShopBite\Checkout\Cart\Ordering;
 
 use ShopBite\BusinessHour\BusinessHourCollection;
+use ShopBite\BusinessHour\OpeningHours;
 use ShopBite\Holiday\HolidayCollection;
 
 /**
@@ -78,14 +79,15 @@ final readonly class OrderingWindow
 
     public const int GRACE_MINUTES = 5;
 
-    private const string TIME_PATTERN = '/^(\d{2}):(\d{2})$/';
+    private OpeningHours $hours;
 
     public function __construct(
-        private BusinessHourCollection $businessHours,
-        private HolidayCollection $holidays,
+        BusinessHourCollection $businessHours,
+        HolidayCollection $holidays,
         private \DateTimeZone $timeZone,
         private int $deliveryMinutes,
     ) {
+        $this->hours = new OpeningHours($businessHours, $holidays, $timeZone);
     }
 
     /**
@@ -96,7 +98,7 @@ final readonly class OrderingWindow
         $now = $now->setTimezone($this->timeZone);
         $today = $now->setTime(0, 0);
 
-        if ($this->isHoliday($today)) {
+        if ($this->hours->isHoliday($today)) {
             return self::HOLIDAY;
         }
 
@@ -104,10 +106,10 @@ final readonly class OrderingWindow
 
         // Yesterday's intervals count only as far as they run past midnight.
         foreach ([$today->modify('-1 day'), $today] as $day) {
-            if ($day < $today && $this->isHoliday($day)) {
+            if ($day < $today && $this->hours->isHoliday($day)) {
                 continue;
             }
-            foreach ($this->intervals($day) as [, $end]) {
+            foreach ($this->hours->intervals($day) as [, $end]) {
                 if ($end >= $earliest) {
                     return null;
                 }
@@ -135,7 +137,7 @@ final readonly class OrderingWindow
         $refusal = null;
         foreach ([$day->modify('-1 day'), $day] as $serviceDay) {
             $daysAhead = self::daysBetween($today, $serviceDay);
-            foreach ($this->services($serviceDay) as [$opens, $closes]) {
+            foreach ($this->hours->services($serviceDay) as [$opens, $closes]) {
                 if ($wishedAt < $opens || $wishedAt > $closes) {
                     continue;
                 }
@@ -151,7 +153,7 @@ final readonly class OrderingWindow
 
         return WishDecision::refused($refusal ?? match (true) {
             self::daysBetween($today, $day) > $preorderDays => self::WISH_TOO_FAR,
-            $this->isHoliday($day) => self::WISH_HOLIDAY,
+            $this->hours->isHoliday($day) => self::WISH_HOLIDAY,
             default => self::WISH_CLOSED,
         });
     }
@@ -162,7 +164,7 @@ final readonly class OrderingWindow
     private function refusalForToday(\DateTimeImmutable $today, \DateTimeImmutable $serviceDay, bool $isTooSoon): ?string
     {
         return match (true) {
-            $this->isHoliday($serviceDay), $this->isHoliday($today) => self::WISH_HOLIDAY,
+            $this->hours->isHoliday($serviceDay), $this->hours->isHoliday($today) => self::WISH_HOLIDAY,
             $isTooSoon => self::WISH_TOO_SOON,
             default => null,
         };
@@ -175,7 +177,7 @@ final readonly class OrderingWindow
     {
         return match (true) {
             $isTooFar => self::WISH_TOO_FAR,
-            $this->isHoliday($serviceDay) => self::WISH_HOLIDAY,
+            $this->hours->isHoliday($serviceDay) => self::WISH_HOLIDAY,
             $isBeforeFirstMoment => self::WISH_CLOSED,
             default => null,
         };
@@ -192,97 +194,5 @@ final readonly class OrderingWindow
             new \DateTimeImmutable($to->format('Y-m-d'), $utc)->getTimestamp() - new \DateTimeImmutable($from->format('Y-m-d'), $utc)->getTimestamp(),
             86400,
         );
-    }
-
-    /**
-     * The openings of a day as a guest sees them, for wished moments: one up to 24:00 lasts as long
-     * as the one that goes on from 00:00 on the next day.
-     *
-     * @return list<array{\DateTimeImmutable, \DateTimeImmutable}>
-     */
-    private function services(\DateTimeImmutable $day): array
-    {
-        $midnight = $day->modify('+1 day')->setTime(0, 0);
-        $services = [];
-        foreach ($this->intervals($day) as [$opens, $closes]) {
-            if ($closes->getTimestamp() === $midnight->getTimestamp() && $opens > $day->setTime(0, 0)) {
-                foreach ($this->intervals($midnight) as [$nextOpens, $nextCloses]) {
-                    if ($nextOpens->getTimestamp() === $midnight->getTimestamp() && $nextCloses->format('Y-m-d') === $midnight->format('Y-m-d')) {
-                        $closes = max($closes, $nextCloses);
-                    }
-                }
-            }
-            $services[] = [$opens, self::secondPass($closes)];
-        }
-
-        return $services;
-    }
-
-    /**
-     * The same time on the clock an hour (or half an hour) later, when the clock is set back.
-     */
-    private static function secondPass(\DateTimeImmutable $time): \DateTimeImmutable
-    {
-        foreach ([3600, 1800] as $seconds) {
-            $again = $time->setTimestamp($time->getTimestamp() + $seconds);
-            if ($again->format('Y-m-d H:i') === $time->format('Y-m-d H:i')) {
-                return $again;
-            }
-        }
-
-        return $time;
-    }
-
-    private function isHoliday(\DateTimeImmutable $day): bool
-    {
-        $date = $day->format('Y-m-d');
-        foreach ($this->holidays as $holiday) {
-            $start = \DateTimeImmutable::createFromInterface($holiday->getStart())->setTimezone($this->timeZone)->format('Y-m-d');
-            $end = \DateTimeImmutable::createFromInterface($holiday->getEnd())->setTimezone($this->timeZone)->format('Y-m-d');
-            if ($start <= $date && $date <= $end) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /**
-     * @return list<array{\DateTimeImmutable, \DateTimeImmutable}>
-     */
-    private function intervals(\DateTimeImmutable $day): array
-    {
-        $dayOfWeek = (int) $day->format('N');
-        $intervals = [];
-        foreach ($this->businessHours as $businessHour) {
-            if ($businessHour->getDayOfWeek() !== $dayOfWeek) {
-                continue;
-            }
-            $start = $this->at($day, $businessHour->getOpeningTime());
-            $end = $this->at($day, $businessHour->getClosingTime());
-            if ($start === null || $end === null) {
-                continue;
-            }
-            if ($end <= $start) {
-                $end = $end->modify('+1 day');
-            }
-            $intervals[] = [$start, $end];
-        }
-
-        return $intervals;
-    }
-
-    private function at(\DateTimeImmutable $day, string $time): ?\DateTimeImmutable
-    {
-        if (preg_match(self::TIME_PATTERN, $time, $match) !== 1) {
-            return null;
-        }
-        $hours = (int) $match[1];
-        $minutes = (int) $match[2];
-        if ($minutes > 59 || $hours > 24 || ($hours === 24 && $minutes > 0)) {
-            return null;
-        }
-
-        return $day->setTime($hours, $minutes);
     }
 }

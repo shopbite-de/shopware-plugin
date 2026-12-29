@@ -6,6 +6,7 @@ namespace ShopBite\Checkout\Cart\Ordering;
 
 use Psr\Clock\ClockInterface;
 use ShopBite\BusinessHour\BusinessHourCollection;
+use ShopBite\BusinessHour\OpeningHours;
 use ShopBite\Fulfillment\ShippingMethodLeadTimes;
 use ShopBite\Holiday\HolidayCollection;
 use ShopBite\Settings\RestaurantSettings;
@@ -35,8 +36,6 @@ use Symfony\Component\Clock\NativeClock;
  */
 final readonly class OrderingWindowValidator implements CartValidatorInterface
 {
-    public const string DEFAULT_TIME_ZONE = 'Europe/Berlin';
-
     /** Set by the administration's order proxy (CheckoutPermissions::ALLOW_PRODUCT_PRICE_OVERWRITES). */
     private const string ADMIN_ORDER_PERMISSION = 'allowProductPriceOverwrites';
 
@@ -128,14 +127,7 @@ final readonly class OrderingWindowValidator implements CartValidatorInterface
      */
     private function timeZone(SalesChannelContext $context): \DateTimeZone
     {
-        $salesChannel = $context->getSalesChannel();
         // Read as a var: the field does not exist before 6.7.13.
-        $timeZone = $salesChannel->getVars()['businessTimeZone'] ?? null;
-
-        try {
-            return new \DateTimeZone(\is_string($timeZone) && $timeZone !== '' ? $timeZone : self::DEFAULT_TIME_ZONE);
-        } catch (\Exception) {
-            return new \DateTimeZone(self::DEFAULT_TIME_ZONE);
-        }
+        return OpeningHours::timeZone($context->getSalesChannel()->getVars()['businessTimeZone'] ?? null);
     }
 }
