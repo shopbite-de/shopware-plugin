@@ -1,0 +1,133 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ShopBite\Reservation;
+
+/**
+ * States and events of a reservation. Change this table first, then ReservationStepsTest, then
+ * decide(); the README shows the same table to the clients.
+ *
+ * | step    | confirmed                    | seated          | seated, freed | no_show                    | cancelled |
+ * | ------- | ---------------------------- | --------------- | ------------- | -------------------------- | --------- |
+ * | cancel  | cancelled                    | 409             | 409           | 409                        | same      |
+ * | seat    | seated                       | same            | same          | seated, if tables are free | 409       |
+ * | no-show | no_show, before the start 409 | confirmed again | 409           | same                       | 409       |
+ * | free    | 409                          | freed           | same          | 409                        | 409       |
+ * | move    | time and tables              | tables, not time | 409          | 409                        | 409       |
+ *
+ * An entry of the staff starts as confirmed. The clock changes no state: a confirmed reservation
+ * whose time is over simply ends, and nobody becomes a no-show by itself. Holidays and opening
+ * hours entered later change nothing either, the reservations stay in the list of their day.
+ *
+ * Every step names the revision the staff saw. First match, top down:
+ *
+ * | # | the request                                                   | decision                     |
+ * | - | ------------------------------------------------------------- | ---------------------------- |
+ * | 1 | what it asks for is already so ("same" above; a move to the time and tables the reservation has; a no-show that took back "seated" and is sent again) | the present reservation, nothing is written |
+ * | 2 | the revision is not the present one                           | 409 changed                  |
+ * | 3 | else                                                          | the table above              |
+ *
+ * - Lost answer: the same request again meets row 1.
+ * - Two people at once: the lock orders them. Both want the same: row 1. Else the second meets row 2
+ *   and sees what the first one did.
+ * - Late: a request that arrives after others have changed the reservation meets row 2, so it can
+ *   never undo a newer step. The state alone would not show that (confirmed, seated, confirmed).
+ * - Before the start nobody can be missing, but a wrong tap on "seat" can be taken back at any time.
+ * - "Seated" is only undone while the table is not freed. After that the visit is over.
+ *
+ * What takes a table (a move, a seat after a no-show or at other tables) is checked after this, in
+ * the same transaction (ReservationBook).
+ *
+ * Guests who ask online add the state `requested`, which blocks its tables until `holdUntil`.
+ */
+final readonly class ReservationSteps
+{
+    public static function decide(Reservation $reservation, StepRequest $request, \DateTimeImmutable $now): StepDecision
+    {
+        return match (true) {
+            self::isAlreadySo($reservation, $request) => StepDecision::Same,
+            $request->revision !== $reservation->revision => StepDecision::Changed,
+            default => self::byState($reservation, $request, $now),
+        };
+    }
+
+    /**
+     * The steps that are possible now, for the buttons of the client.
+     *
+     * @return list<string>
+     */
+    public static function possible(Reservation $reservation, \DateTimeImmutable $now): array
+    {
+        $steps = [];
+        foreach (Step::cases() as $step) {
+            $request = new StepRequest($step, $reservation->revision);
+            // A move without a target is "already so" wherever a move is possible at all.
+            if ($step === Step::Move ? self::byState($reservation, $request, $now) === StepDecision::Apply : self::decide($reservation, $request, $now) === StepDecision::Apply) {
+                $steps[] = $step->value;
+            }
+        }
+
+        return $steps;
+    }
+
+    /**
+     * Row 1.
+     */
+    private static function isAlreadySo(Reservation $reservation, StepRequest $request): bool
+    {
+        return match ($request->step) {
+            Step::Cancel => $reservation->state === ReservationStates::CANCELLED,
+            Step::Seat => $reservation->state === ReservationStates::SEATED && self::isAt($reservation, $request->tableIds),
+            Step::NoShow => $reservation->state === ReservationStates::NO_SHOW
+                || ($reservation->state === ReservationStates::CONFIRMED
+                    && $reservation->lastStep === Step::NoShow
+                    && $request->revision === $reservation->revision - 1),
+            Step::Free => $reservation->state === ReservationStates::SEATED && $reservation->freedAt !== null,
+            Step::Move => \in_array($reservation->state, ReservationStates::BLOCKING, true)
+                && $reservation->freedAt === null
+                && !self::isNewTime($reservation, $request)
+                && self::isAt($reservation, $request->tableIds),
+        };
+    }
+
+    /**
+     * Row 3.
+     */
+    private static function byState(Reservation $reservation, StepRequest $request, \DateTimeImmutable $now): StepDecision
+    {
+        $freed = $reservation->freedAt !== null;
+
+        return match ([$request->step, $reservation->state]) {
+            [Step::Cancel, ReservationStates::CONFIRMED],
+            [Step::Seat, ReservationStates::CONFIRMED],
+            [Step::Seat, ReservationStates::NO_SHOW],
+            [Step::Move, ReservationStates::CONFIRMED] => StepDecision::Apply,
+            [Step::NoShow, ReservationStates::CONFIRMED] => $now < $reservation->startsAt ? StepDecision::NotStarted : StepDecision::Apply,
+            [Step::NoShow, ReservationStates::SEATED],
+            [Step::Free, ReservationStates::SEATED] => $freed ? StepDecision::NotPossible : StepDecision::Apply,
+            [Step::Move, ReservationStates::SEATED] => $freed || self::isNewTime($reservation, $request) ? StepDecision::NotPossible : StepDecision::Apply,
+            default => StepDecision::NotPossible,
+        };
+    }
+
+    private static function isNewTime(Reservation $reservation, StepRequest $request): bool
+    {
+        return $request->startsAt !== null && $request->startsAt->getTimestamp() !== $reservation->startsAt->getTimestamp();
+    }
+
+    /**
+     * @param list<string>|null $tableIds
+     */
+    private static function isAt(Reservation $reservation, ?array $tableIds): bool
+    {
+        if ($tableIds === null) {
+            return true;
+        }
+        $present = $reservation->tableIds();
+        sort($present);
+        sort($tableIds);
+
+        return $present === $tableIds;
+    }
+}
