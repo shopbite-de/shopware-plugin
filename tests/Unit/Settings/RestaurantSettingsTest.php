@@ -103,7 +103,7 @@ class RestaurantSettingsTest extends TestCase
         $response = $this->route->read(self::CHANNEL, $this->admin());
 
         static::assertSame(
-            ['orderingOpen' => false, 'orderingPausedUntil' => null, 'menuCategoryId' => self::MENU, 'shippingMethods' => self::SHIPPING_METHODS],
+            ['orderingOpen' => false, 'orderingPausedUntil' => null, 'preorderDays' => 0, 'menuCategoryId' => self::MENU, 'shippingMethods' => self::SHIPPING_METHODS],
             json_decode((string) $response->getContent(), true),
         );
     }
@@ -113,7 +113,7 @@ class RestaurantSettingsTest extends TestCase
         $this->systemConfig->method('get')->willReturn(null);
 
         static::assertSame(
-            ['orderingOpen' => true, 'orderingPausedUntil' => null, 'menuCategoryId' => self::NAVIGATION],
+            ['orderingOpen' => true, 'orderingPausedUntil' => null, 'preorderDays' => 0, 'menuCategoryId' => self::NAVIGATION],
             new RestaurantSettings($this->systemConfig)->read(self::CHANNEL, self::NAVIGATION),
         );
     }
@@ -143,6 +143,47 @@ class RestaurantSettingsTest extends TestCase
         static::assertSame($open, new RestaurantSettings($this->systemConfig)->read(self::CHANNEL, self::NAVIGATION)['orderingOpen']);
     }
 
+    /**
+     * @return iterable<string, array{mixed, int}>
+     */
+    public static function storedPreorderDays(): iterable
+    {
+        yield 'unset' => [null, 0];
+        yield 'off' => [0, 0];
+        yield 'tomorrow' => [1, 1];
+        yield 'most' => [14, 14];
+        yield 'string (bin/console system:config:set)' => ['3', 3];
+        yield 'too many' => [15, 0];
+        yield 'too many as string' => ['15', 0];
+        yield 'negative' => [-1, 0];
+        yield 'half a day' => [1.5, 0];
+        yield 'boolean' => [true, 0];
+        yield 'text' => ['3 days', 0];
+        yield 'list' => [[3], 0];
+    }
+
+    #[DataProvider('storedPreorderDays')]
+    public function testPreorderDaysAreOffUnlessTheStoredNumberIsValid(mixed $stored, int $days): void
+    {
+        $this->systemConfig->method('get')->willReturnCallback(
+            static fn (string $key): mixed => $key === 'ShopBitePlugin.config.preorderDays' ? $stored : null,
+        );
+
+        static::assertSame($days, new RestaurantSettings($this->systemConfig)->read(self::CHANNEL, self::NAVIGATION)['preorderDays']);
+    }
+
+    #[TestWith([0])]
+    #[TestWith([1])]
+    #[TestWith([14])]
+    public function testWritesThePreorderDaysForTheChannel(int $days): void
+    {
+        $this->channelExists(true);
+        $this->systemConfig->expects($this->never())->method('setMultiple');
+        $this->systemConfig->expects($this->once())->method('set')->with('ShopBitePlugin.config.preorderDays', $days, self::CHANNEL);
+
+        static::assertSame(200, $this->route->update(self::CHANNEL, new Request(request: ['preorderDays' => $days]), $this->admin())->getStatusCode());
+    }
+
     public function testListsEverySalesChannel(): void
     {
         $this->channelExists(true);
@@ -150,7 +191,7 @@ class RestaurantSettingsTest extends TestCase
 
         $body = json_decode((string) $this->route->list($this->admin())->getContent(), true);
 
-        static::assertSame(['channels' => [self::CHANNEL => ['orderingOpen' => true, 'orderingPausedUntil' => null, 'menuCategoryId' => self::NAVIGATION, 'shippingMethods' => self::SHIPPING_METHODS]]], $body);
+        static::assertSame(['channels' => [self::CHANNEL => ['orderingOpen' => true, 'orderingPausedUntil' => null, 'preorderDays' => 0, 'menuCategoryId' => self::NAVIGATION, 'shippingMethods' => self::SHIPPING_METHODS]]], $body);
     }
 
     public function testMenuCategoryFallsBackToTheNavigation(): void
@@ -309,6 +350,14 @@ class RestaurantSettingsTest extends TestCase
         yield 'menu category (plugin configuration only)' => [['menuCategoryId' => self::MENU]];
         yield 'ordering as string' => [['orderingOpen' => 'false']];
         yield 'delivery minutes (removed, lead time per shipping method)' => [['deliveryMinutes' => 30]];
+        yield 'days ahead below 0' => [['preorderDays' => -1]];
+        yield 'days ahead above 14' => [['preorderDays' => 15]];
+        yield 'days ahead as string' => [['preorderDays' => '3']];
+        yield 'days ahead as float' => [['preorderDays' => 3.0]];
+        yield 'days ahead as boolean' => [['preorderDays' => true]];
+        yield 'days ahead null' => [['preorderDays' => null]];
+        yield 'days ahead as list' => [['preorderDays' => [3]]];
+        yield 'days ahead invalid next to a valid change' => [['orderingOpen' => false, 'preorderDays' => 15]];
         yield 'lead times not an object' => [['leadTimes' => 30]];
         yield 'lead times empty' => [['leadTimes' => []]];
         yield 'lead time zero' => [['leadTimes' => [ShippingMethodLeadTimesTest::DELIVERY => 0]]];

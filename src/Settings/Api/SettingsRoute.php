@@ -137,7 +137,7 @@ final readonly class SettingsRoute
     /**
      * @param list<string>|null $allowed the user's branches, see BranchBinding
      *
-     * @return array{orderingOpen: bool, orderingPausedUntil: ?string, menuCategoryId: string, shippingMethods: list<array{id: string, name: string, fulfillment: string, leadTimeMinutes: int, leadTimeMinutesSet: bool, editable: bool}>}
+     * @return array{orderingOpen: bool, orderingPausedUntil: ?string, preorderDays: int, menuCategoryId: string, shippingMethods: list<array{id: string, name: string, fulfillment: string, leadTimeMinutes: int, leadTimeMinutesSet: bool, editable: bool}>}
      */
     private function readChannel(string $salesChannelId, string $navigationCategoryId, Context $context, ?array $allowed): array
     {
