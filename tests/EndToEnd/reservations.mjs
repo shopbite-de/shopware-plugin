@@ -9,7 +9,7 @@
 //   ADMIN_PASSWORD  shopware
 //   CONSOLE         docker compose exec -T web php bin/console
 //   SQL             docker compose exec -T database mariadb -uroot -proot -N shopware
-import { execSync } from 'node:child_process'
+import { execSync, spawn } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 
 const URL = process.env.SHOPWARE_URL ?? 'http://localhost:8000'
@@ -26,6 +26,13 @@ const check = (name, ok, seen) => {
 const equal = (name, seen, expected) => check(name, JSON.stringify(seen) === JSON.stringify(expected), { seen, expected })
 const console_ = (args) => execSync(`${CONSOLE} ${args}`, { encoding: 'utf8' })
 const sql = (query) => execSync(SQL, { input: query, encoding: 'utf8' }).trim()
+// The same without waiting for it: another session that holds locks.
+const sqlMeanwhile = (query) => new Promise((resolve) => {
+  const child = spawn(SQL, { shell: true, stdio: ['pipe', 'ignore', 'ignore'] })
+  child.on('close', resolve)
+  child.stdin.end(query)
+})
+const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds))
 const id = () => randomUUID().replaceAll('-', '')
 
 const token = async (username, password) => {
@@ -43,7 +50,11 @@ const client = (bearer) => async (method, path, body) => {
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   const text = await response.text()
-  const json = text === '' ? null : JSON.parse(text)
+  // A fatal error of PHP is HTML: a failed check, not the end of the run.
+  let json = null
+  try {
+    json = JSON.parse(text)
+  } catch {}
   return { status: response.status, json, code: json?.errors?.[0]?.code, meta: json?.errors?.[0]?.meta }
 }
 const seen = (answer) => [answer.status, answer.code]
@@ -148,6 +159,7 @@ equal('free tables: the best first', [free.json.suggestedTableIds, free.json.fre
 const days = (await desk('GET', `${base}?day=${LIMITED}&until=${HOLIDAY}`)).json
 equal('days: holidays and services', days.days.map(({ day, holiday, services }) => [day, holiday, services[0].closesAt]),
   [[LIMITED, false, at(LIMITED, '22:00')], [NIGHT, false, at(HOLIDAY, '02:00')], [HOLIDAY, true, at(inDays(6), '00:00')]])
+equal('days: a year far away', seen(await desk('GET', `${base}?day=9999-10-31&until=9999-12-31`)), [400, 'SHOPBITE__RESERVATION_INVALID'])
 equal('days: too many', seen(await desk('GET', `${base}?day=2027-01-01&until=2027-03-04`)), [400, 'SHOPBITE__RESERVATION_INVALID'])
 
 // ---- steps, each one sent twice as after a lost answer
@@ -222,9 +234,10 @@ for (let round = 0; round < 24; round += 4) {
 equal('race: two moves and an entry for one table', [...new Set(results)], ['200,409,409'])
 results = []
 for (let round = 0; round < 6; round++) {
-  const one = (await enter(at(openDays[4], clock(3 * round)))).json
+  const one = (await enter(new Date().toISOString(), { tableIds: [T2] })).json
   const answers = await Promise.all([step(one, 'seat'), step(one, 'cancel'), step(one, 'seat'), step(one, 'cancel')])
   results.push(`${tally(answers)} ${history(one)}`)
+  await step({ ...one, revision: 2 }, 'free')
 }
 equal('race: seat and cancel at once, one of them happens', [...new Set(results)], ['200,200,409,409 1'])
 equal('race: nothing overlaps in the database', sql(`SELECT COUNT(*) FROM shopbite_reservation r JOIN shopbite_reservation_table_assignment a ON a.reservation_id = r.id
@@ -233,6 +246,16 @@ equal('race: nothing overlaps in the database', sql(`SELECT COUNT(*) FROM shopbi
   WHERE s.technical_name IN ('confirmed','seated') AND t.technical_name IN ('confirmed','seated') AND r.starts_at > UTC_TIMESTAMP() AND o.starts_at > UTC_TIMESTAMP() AND r.starts_at < o.ends_at AND o.starts_at < r.ends_at`), '0')
 
 // ---- rights
+const nobody = await staff('Nobody', 'personal', A)
+const NO_PRIVILEGE = id()
+sql(`INSERT INTO acl_role (id, name, privileges, created_at) VALUES (UNHEX('${NO_PRIVILEGE}'), 'No reservations', '["shopbite_settings:read"]', NOW());
+  UPDATE acl_user_role SET acl_role_id = UNHEX('${NO_PRIVILEGE}') WHERE user_id = (SELECT id FROM \`user\` WHERE first_name = 'Nobody' ORDER BY created_at DESC LIMIT 1)`)
+for (const [method, path, body] of [
+  ['GET', '/settings'], ['PATCH', '/settings', { reservations: 'off' }], ['GET', '/tables'], ['PUT', '/tables', { revision: 3, rooms: [] }], ['GET', `?day=${FREE}`],
+  ['GET', `/free-tables?reservationId=${walkIn.id}`], ['POST', '', entry(at(FREE, '03:00'))], ['POST', `/${walkIn.id}/cancel`, { revision: 1 }],
+]) {
+  equal(`without the privilege: ${method} ${path.split('?')[0]}`, seen(await nobody(method, base + path, body)), [403, 'FRAMEWORK__MISSING_PRIVILEGE_ERROR'])
+}
 const target = walkIn
 const fingerprint = () => sql(`SELECT HEX(state_id), revision, name, updated_at FROM shopbite_reservation WHERE id = UNHEX('${target.id}'); SELECT COUNT(*) FROM shopbite_reservation`)
 const untouched = fingerprint()
@@ -288,6 +311,80 @@ console_('scheduled-task:run-single shopbite.reservation.delete_old')
 equal('deletion: reservation, tables and history are gone, the others stay', [rows(old), rows(early), rows(kept)], ['0\t0\t0', '0\t0\t0', '1\t1\t0'])
 const deletion = (await desk('GET', `${base}/settings`)).json.deletion
 check('deletion: the settings say when it ran', !deletion.overdue && Date.now() - Date.parse(deletion.lastRunAt) < 60_000, deletion)
+
+// ---- who sits at a table: the guests of now, whatever was planned
+const clear = () => sql('DELETE FROM shopbite_reservation')
+const inMinutes = (minutes) => minutesAgo(-minutes)
+const seat = async (startsAt, tableId) => (await step((await enter(startsAt, { tableIds: [tableId] })).json, 'seat')).json
+const free_ = async (query) => (await desk('GET', `${base}/free-tables?${query}`)).json
+const now = () => `people=2&startsAt=${encodeURIComponent(inMinutes(1))}`
+const names = ({ freeTables = [] }) => freeTables.map(({ name }) => name).sort()
+clear()
+await seat(inMinutes(105), T1)
+equal('seated early: the table is taken from now on', seen(await enter(inMinutes(5), { tableIds: [T1] })), [409, 'SHOPBITE__RESERVATION_TABLE_TAKEN'])
+equal('seated early: it is not among the free ones', names(await free_(now())), ['T2', 'T3'])
+clear()
+let sitting = await seat(minutesAgo(70), T1)
+const next = (await enter(inMinutes(30), { tableIds: [T2] })).json
+equal('seat early at a table where guests still sit', seen(await step(next, 'seat', { tableIds: [T1] })), [409, 'SHOPBITE__RESERVATION_TABLE_TAKEN'])
+equal('free tables to seat them: from now on', [names(await free_(`reservationId=${next.id}`)), names(await free_(`reservationId=${next.id}&step=seat`))], [['T1', 'T2', 'T3'], ['T2', 'T3']])
+const own = (await enter(inMinutes(30), { tableIds: [T1] })).json
+equal('seat early at the own table where guests still sit', seen(await step(own, 'seat')), [409, 'SHOPBITE__RESERVATION_TABLE_TAKEN'])
+await step(sitting, 'free')
+equal('seat early at the own table, once it is freed', (await step(own, 'seat')).json.state, 'seated')
+const shift = ({ id: shifted }, minutes) => sql(`UPDATE shopbite_reservation SET starts_at = starts_at - INTERVAL ${minutes} MINUTE, ends_at = ends_at - INTERVAL ${minutes} MINUTE WHERE id = UNHEX('${shifted}')`)
+clear()
+sitting = await seat(minutesAgo(80), T1)
+shift(sitting, 30)
+let tablesNow = await free_(now())
+equal('stay longer: marked and suggested last', [tablesNow.suggestedTableIds, tablesNow.freeTables.find(({ id: table_ }) => table_ === T1)?.stillSeated], [[T2], sitting.id])
+tablesNow = await free_(`people=2&startsAt=${encodeURIComponent(at(FREE, '19:00'))}`)
+equal('stay longer: no mark for another day', [tablesNow.suggestedTableIds, tablesNow.freeTables[0].stillSeated], [[T1], null])
+equal('stay longer: the table can be given away', (await enter(inMinutes(5), { tableIds: [T1] })).status, 201)
+sitting = (await desk('GET', `${base}?day=${sitting.day}`)).json.reservations.find((reservation) => reservation.id === sitting.id)
+equal('stay longer: possible steps', sitting.steps, ['no-show', 'free', 'move'])
+equal('stay longer: they can be moved', (await step(sitting, 'move', { tableIds: [T3] })).json.tables?.[0].id, T3)
+clear()
+let missed = (await step((await enter(minutesAgo(80), { tableIds: [T1] })).json, 'no-show')).json
+equal('no-show: can still come', missed.steps, ['seat'])
+shift(missed, 30)
+missed = (await desk('GET', `${base}?day=${missed.day}`)).json.reservations[0]
+equal('no-show, time over: no step', [missed.steps, ...seen(await step(missed, 'seat'))], [[], 400, 'SHOPBITE__RESERVATION_OVER'])
+
+// ---- a table that is switched off keeps its reservations
+clear()
+let kept_ = (await enter(inMinutes(60), { tableIds: [T1] })).json
+const revision = () => Number(sql(`SELECT tables_revision FROM shopbite_reservation_settings WHERE sales_channel_id = UNHEX('${A}')`))
+await manager('PUT', `${base}/tables`, { revision: revision(), rooms: off })
+const moved_ = await step(kept_, 'move', { startsAt: inMinutes(75) })
+equal('switched off: its reservation moves to another time', [moved_.status, moved_.json.tables?.[0].id], [200, T1])
+equal('switched off: free for its reservation', names(await free_(`reservationId=${kept_.id}`)), ['T1', 'T2', 'T3'])
+equal('switched off: its guests sit down there', (await step({ ...kept_, revision: moved_.json.revision ?? 1 }, 'seat', { tableIds: [T1] })).status, 200)
+equal('switched off: nobody else gets it', seen(await enter(at(FREE, '05:00'), { tableIds: [T1] })), [409, 'SHOPBITE__RESERVATION_TABLE_TAKEN'])
+await manager('PUT', `${base}/tables`, { revision: revision(), rooms })
+
+// ---- a deadlock inside Shopware's state machine, and a book that somebody else holds
+clear()
+const victim = (await enter(inMinutes(60), { tableIds: [T1] })).json
+const settingsRow = `shopbite_reservation_settings WHERE sales_channel_id = UNHEX('${A}')`
+// Many changed rows make the other session the one that InnoDB keeps.
+let meanwhile = sqlMeanwhile(`BEGIN; UPDATE country_state SET position = position + 1; UPDATE \`user\` SET title = 'x' WHERE first_name = 'Desk';
+  SELECT SLEEP(3); SELECT mode FROM ${settingsRow} FOR UPDATE; ROLLBACK;`)
+await sleep(1500)
+equal('deadlock: busy', seen(await step(victim, 'cancel')), [503, 'SHOPBITE__RESERVATION_BUSY'])
+await meanwhile
+equal('deadlock: nothing is stored, the same request again works', [history(victim), (await step(victim, 'cancel')).json.state, history(victim)], [0, 'cancelled', 1])
+meanwhile = sqlMeanwhile(`BEGIN; SELECT mode FROM ${settingsRow} FOR UPDATE; SELECT SLEEP(9); ROLLBACK;`)
+await sleep(1000)
+const asked = Date.now()
+const held = await manager('PATCH', `${base}/settings`, { deleteAfterDays: 30 })
+check('held book: a change of the settings waits five seconds at most', held.status === 503 && Date.now() - asked < 6500, [held.status, Date.now() - asked])
+await meanwhile
+
+// ---- the tasks of the shop
+sql("UPDATE scheduled_task SET status = 'queued', next_execution_time = '2020-01-01' WHERE name = 'log_entry.cleanup'")
+await manager('PATCH', `${base}/settings`, { reservations: 'book' })
+equal("settings: other tasks of the shop stay as they are", sql("SELECT status, YEAR(next_execution_time) FROM scheduled_task WHERE name = 'log_entry.cleanup'"), 'queued\t2020')
 
 console.log(failed === 0 ? '\nall ok' : `\n${failed} failed`)
 console.log(`Guest data of this run, for a look into the logs: "${GUEST}" "${PHONE}"`)
