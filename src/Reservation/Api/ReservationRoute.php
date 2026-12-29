@@ -107,15 +107,15 @@ final readonly class ReservationRoute
                 $query['people'] = (int) $query['people'];
             }
             $fields = new RequestFields($query, ['people', 'startsAt', 'reservationId', 'step']);
-            $isSeat = $fields->has('step') && $fields->matching('step', '/^seat$/D', 'must be "seat".') !== '';
+            $step = $fields->has('step') ? Step::from($fields->matching('step', '/^(seat|change)$/D', 'must be "seat" or "change".')) : null;
 
             return $this->book->freeTables(
                 $salesChannelId,
                 $timeZone,
                 $fields->has('people') ? $fields->int('people', 1, ReservationSettings::MAX_PEOPLE) : null,
                 $fields->has('startsAt') ? $fields->moment('startsAt') : null,
-                $fields->has('reservationId') || $isSeat ? $fields->id('reservationId') : null,
-                $isSeat,
+                $fields->has('reservationId') || $step !== null ? $fields->id('reservationId') : null,
+                $step,
                 $context,
             );
         });
@@ -136,7 +136,7 @@ final readonly class ReservationRoute
     }
 
     /** @psalm-suppress PossiblyUnusedMethod */
-    #[Route(path: '/{id}/{step}', name: 'step', requirements: ['step' => 'cancel|seat|no-show|free|move'], defaults: ['_acl' => [self::UPDATE_PRIVILEGE]], methods: ['POST'])]
+    #[Route(path: '/{id}/{step}', name: 'step', requirements: ['step' => 'cancel|seat|no-show|free|move|change'], defaults: ['_acl' => [self::UPDATE_PRIVILEGE]], methods: ['POST'])]
     public function step(string $salesChannelId, string $id, string $step, Request $request, Context $context): JsonResponse
     {
         return $this->answer($salesChannelId, $context, fn (\DateTimeZone $timeZone): array => $this->book->step(
@@ -155,6 +155,7 @@ final readonly class ReservationRoute
     {
         $fields = new RequestFields($body, match ($step) {
             Step::Move => ['revision', 'startsAt', 'tableIds'],
+            Step::Change => ['revision', 'people', 'name', 'phone', 'note', 'startsAt', 'tableIds'],
             Step::Seat => ['revision', 'tableIds'],
             default => ['revision'],
         });
@@ -163,12 +164,38 @@ final readonly class ReservationRoute
             $fields->int('revision', 1, \PHP_INT_MAX),
             $fields->has('startsAt') ? $fields->moment('startsAt') : null,
             $fields->has('tableIds') ? $fields->ids('tableIds', Entry::MAX_TABLES) : null,
+            $step === Step::Change ? self::details($fields) : [],
         );
+        if ($step === Step::Change && $request->startsAt === null && $request->tableIds === null && $request->details === []) {
+            throw $fields->invalid('people', 'or another field to change is needed.');
+        }
         if ($step === Step::Move && $request->startsAt === null && $request->tableIds === null) {
             throw $fields->invalid('startsAt', 'or tableIds is needed.');
         }
 
         return $request;
+    }
+
+    /**
+     * @return array{people?: int, name?: string, phone?: ?string, note?: ?string}
+     */
+    private static function details(RequestFields $fields): array
+    {
+        $details = [];
+        if ($fields->names('people')) {
+            $details['people'] = $fields->int('people', 1, ReservationSettings::MAX_PEOPLE);
+        }
+        if ($fields->names('name')) {
+            $details['name'] = $fields->text('name', Entry::MAX_NAME);
+        }
+        if ($fields->names('phone')) {
+            $details['phone'] = $fields->optionalText('phone', Entry::MAX_PHONE);
+        }
+        if ($fields->names('note')) {
+            $details['note'] = $fields->optionalText('note', Entry::MAX_NOTE);
+        }
+
+        return $details;
     }
 
     private static function day(RequestFields $fields, string $field): string

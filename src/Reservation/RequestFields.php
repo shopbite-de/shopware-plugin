@@ -33,6 +33,14 @@ final readonly class RequestFields
         return isset($this->values[$field]);
     }
 
+    /**
+     * Also when it is null, for a field that null removes.
+     */
+    public function names(string $field): bool
+    {
+        return \array_key_exists($field, $this->values);
+    }
+
     public function int(string $field, int $min, int $max): int
     {
         $value = $this->values[$field] ?? null;

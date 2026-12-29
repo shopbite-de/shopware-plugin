@@ -15,6 +15,7 @@ namespace ShopBite\Reservation;
  * | no-show | no_show, before the start 409 | confirmed again | 409           | same                       | 409       |
  * | free    | 409                          | freed           | same          | 409                        | 409       |
  * | move    | time and tables              | tables, not time | 409          | 409                        | 409       |
+ * | change  | people, name, phone, note, time and tables | the same without time | 409 | 409         | 409       |
  *
  * The planned end refuses nothing else: guests who stay longer can still be moved, seated (the tap
  * was forgotten) or freed.
@@ -27,7 +28,7 @@ namespace ShopBite\Reservation;
  *
  * | # | the request                                                   | decision                     |
  * | - | ------------------------------------------------------------- | ---------------------------- |
- * | 1 | what it asks for is already so ("same" above; a move to the time and tables the reservation has; a no-show that took back "seated" and is sent again) | the present reservation, nothing is written |
+ * | 1 | what it asks for is already so ("same" above; a move or change to what the reservation has; a no-show that took back "seated" and is sent again) | the present reservation, nothing is written |
  * | 2 | the revision is not the present one                           | 409 changed                  |
  * | 3 | else                                                          | the table above              |
  *
@@ -39,7 +40,7 @@ namespace ShopBite\Reservation;
  * - Before the start nobody can be missing, but a wrong tap on "seat" can be taken back at any time.
  * - "Seated" is only undone while the table is not freed. After that the visit is over.
  *
- * What takes a table (a move, a seat) is checked after this, in the same transaction
+ * What takes a table (a move, a change, a seat) is checked after this, in the same transaction
  * (ReservationBook, TableUse). possible() names no step that is refused for state or time here.
  *
  * Guests who ask online add the state `requested`, which blocks its tables until `holdUntil`.
@@ -65,8 +66,8 @@ final readonly class ReservationSteps
         $steps = [];
         foreach (Step::cases() as $step) {
             $request = new StepRequest($step, $reservation->revision);
-            // A move without a target is "already so" wherever a move is possible at all.
-            if ($step === Step::Move ? self::byState($reservation, $request, $now) === StepDecision::Apply : self::decide($reservation, $request, $now) === StepDecision::Apply) {
+            // Without a target these are "already so" wherever they are possible at all.
+            if (\in_array($step, [Step::Move, Step::Change], true) ? self::byState($reservation, $request, $now) === StepDecision::Apply : self::decide($reservation, $request, $now) === StepDecision::Apply) {
                 $steps[] = $step->value;
             }
         }
@@ -87,9 +88,10 @@ final readonly class ReservationSteps
                     && $reservation->lastStep === Step::NoShow
                     && $request->revision === $reservation->revision - 1),
             Step::Free => $reservation->state === ReservationStates::SEATED && $reservation->freedAt !== null,
-            Step::Move => \in_array($reservation->state, ReservationStates::BLOCKING, true)
+            Step::Move, Step::Change => \in_array($reservation->state, ReservationStates::BLOCKING, true)
                 && $reservation->freedAt === null
                 && !self::isNewTime($reservation, $request)
+                && !self::hasNewDetails($reservation, $request)
                 && self::isAt($reservation, $request->tableIds),
         };
     }
@@ -104,25 +106,34 @@ final readonly class ReservationSteps
         return match ([$request->step, $reservation->state]) {
             [Step::Cancel, ReservationStates::CONFIRMED],
             [Step::Seat, ReservationStates::CONFIRMED],
-            [Step::Move, ReservationStates::CONFIRMED] => StepDecision::Apply,
+            [Step::Move, ReservationStates::CONFIRMED],
+            [Step::Change, ReservationStates::CONFIRMED] => StepDecision::Apply,
             [Step::Seat, ReservationStates::NO_SHOW] => $reservation->endsAt <= $now ? StepDecision::Over : StepDecision::Apply,
             [Step::NoShow, ReservationStates::CONFIRMED] => $now < $reservation->startsAt ? StepDecision::NotStarted : StepDecision::Apply,
             [Step::NoShow, ReservationStates::SEATED],
             [Step::Free, ReservationStates::SEATED] => $freed ? StepDecision::NotPossible : StepDecision::Apply,
-            [Step::Move, ReservationStates::SEATED] => $freed || self::isNewTime($reservation, $request) ? StepDecision::NotPossible : StepDecision::Apply,
+            [Step::Move, ReservationStates::SEATED],
+            [Step::Change, ReservationStates::SEATED] => $freed || self::isNewTime($reservation, $request) ? StepDecision::NotPossible : StepDecision::Apply,
             default => StepDecision::NotPossible,
         };
     }
 
-    private static function isNewTime(Reservation $reservation, StepRequest $request): bool
+    public static function isNewTime(Reservation $reservation, StepRequest $request): bool
     {
         return $request->startsAt !== null && $request->startsAt->getTimestamp() !== $reservation->startsAt->getTimestamp();
     }
 
+    private static function hasNewDetails(Reservation $reservation, StepRequest $request): bool
+    {
+        $present = ['people' => $reservation->people, 'name' => $reservation->name, 'phone' => $reservation->phone, 'note' => $reservation->note];
+
+        return array_any($request->details, static fn (int|string|null $value, string $field): bool => $value !== $present[$field]);
+    }
+
     /**
-     * @param list<string>|null $tableIds
+     * @param list<string>|null $tableIds null = wherever it is
      */
-    private static function isAt(Reservation $reservation, ?array $tableIds): bool
+    public static function isAt(Reservation $reservation, ?array $tableIds): bool
     {
         if ($tableIds === null) {
             return true;

@@ -255,11 +255,11 @@ final readonly class ReservationStore
     /**
      * Counts the revision up and notes the step; the state is written by the state machine.
      *
-     * @param array{day?: string, starts_at?: \DateTimeImmutable, ends_at?: \DateTimeImmutable, freed_at?: \DateTimeImmutable, cancelled_at?: \DateTimeImmutable} $changes
+     * @param array{day?: string, starts_at?: \DateTimeImmutable, ends_at?: \DateTimeImmutable, freed_at?: \DateTimeImmutable, cancelled_at?: \DateTimeImmutable, people?: int, name?: string, phone?: ?string, note?: ?string} $changes
      */
     public function update(string $id, Step $step, array $changes, \DateTimeImmutable $now): void
     {
-        $values = array_map(static fn (string|\DateTimeImmutable $value): string => \is_string($value) ? $value : self::stored($value), $changes);
+        $values = array_map(static fn (int|string|\DateTimeImmutable|null $value): int|string|null => $value instanceof \DateTimeImmutable ? self::stored($value) : $value, $changes);
         $assignments = implode('', array_map(static fn (string $column): string => \sprintf(', %1$s = :%1$s', $column), array_keys($values)));
         $this->connection->executeStatement(
             'UPDATE shopbite_reservation SET revision = revision + 1, last_step = :step, updated_at = :now' . $assignments . ' WHERE id = :id',

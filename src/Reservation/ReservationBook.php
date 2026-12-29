@@ -14,8 +14,8 @@ use Shopware\Core\System\StateMachine\Transition;
 use Symfony\Component\Clock\NativeClock;
 
 /**
- * The reservation book of a restaurant. Everything that takes a table (a new entry, a move, a seat
- * after a no-show or at other tables) and everything that changes tables runs in
+ * The reservation book of a restaurant. Everything that takes a table (a new entry, a move, a
+ * change, a seat after a no-show or at other tables) and everything that changes tables runs in
  * ReservationStore::locked(), so "is it free" and the write are one step.
  *
  * When a reservation takes its tables: TableUse. Only the part of a visit that is still to come
@@ -150,15 +150,15 @@ final readonly class ReservationBook
     }
 
     /**
-     * What a new entry, or a move of the given reservation, could take. Reserves nothing.
+     * What a new entry, or a step of the given reservation, could take. Reserves nothing.
      *
      * @param int|null                $people   null = those of the reservation
      * @param \DateTimeImmutable|null $startsAt null = the time of the reservation
-     * @param bool                    $isSeat   the guests of the reservation sit down now
+     * @param Step|null               $step     Seat = the guests of the reservation sit down now, Change = the visit gets the length for $people
      *
      * @return array<string, mixed>
      */
-    public function freeTables(string $salesChannelId, \DateTimeZone $timeZone, ?int $people, ?\DateTimeImmutable $startsAt, ?string $reservationId, bool $isSeat, Context $context): array
+    public function freeTables(string $salesChannelId, \DateTimeZone $timeZone, ?int $people, ?\DateTimeImmutable $startsAt, ?string $reservationId, ?Step $step, Context $context): array
     {
         $settings = $this->settingsWhenOn($salesChannelId);
         $now = $this->clock->now();
@@ -166,7 +166,7 @@ final readonly class ReservationBook
         $people ??= $reservation->people ?? throw ReservationRefused::invalid('people', 'is needed without reservationId.');
         $start = $startsAt ?? $reservation->startsAt ?? throw ReservationRefused::invalid('startsAt', 'is needed without reservationId.');
         $end = $reservation !== null
-            ? self::sameLength($reservation, $start)
+            ? self::endOf($reservation, $start, $step === Step::Change ? $people : $reservation->people, $settings)
             : self::after($start, $settings->minutesFor($people));
         if ($reservation !== null && $start->getTimestamp() === $reservation->startsAt->getTimestamp()) {
             // As for the steps: what is still open can be moved or seated after its planned end.
@@ -182,7 +182,7 @@ final readonly class ReservationBook
             'day' => $day,
             'startsAt' => $start->setTimezone($timeZone)->format(\DATE_ATOM),
             'endsAt' => $end->setTimezone($timeZone)->format(\DATE_ATOM),
-            ...$this->free($salesChannelId, $people, self::from($start, $now, $isSeat, $reservation), $end, $now, $reservation)->toArray(),
+            ...$this->free($salesChannelId, $people, self::from($start, $now, $step === Step::Seat, $reservation), $end, $now, $reservation)->toArray(),
         ];
     }
 
@@ -243,7 +243,7 @@ final readonly class ReservationBook
                 }
 
                 try {
-                    $this->apply($salesChannelId, $timeZone, $reservation, $request, $hours, $now, $context);
+                    $this->apply($salesChannelId, $timeZone, $reservation, $request, $hours, $settings, $now, $context);
                 } catch (ReservationRefused $refused) {
                     throw $refused->errorCode === ReservationRefused::OVER ? new ReservationRefused(ReservationRefused::OVER, ['reservation' => $present]) : $refused;
                 }
@@ -263,18 +263,23 @@ final readonly class ReservationBook
         return $answer;
     }
 
-    private function apply(string $salesChannelId, \DateTimeZone $timeZone, Reservation $reservation, StepRequest $request, ?OpeningHours $hours, \DateTimeImmutable $now, Context $context): void
+    private function apply(string $salesChannelId, \DateTimeZone $timeZone, Reservation $reservation, StepRequest $request, ?OpeningHours $hours, ReservationSettings $settings, \DateTimeImmutable $now, Context $context): void
     {
         $changes = match ($request->step) {
             Step::Free => ['freed_at' => $now],
             Step::Cancel => ['cancelled_at' => $now],
+            Step::Change => $request->details,
             default => [],
         };
+        $people = $request->details['people'] ?? $reservation->people;
         $startsAt = $request->startsAt ?? $reservation->startsAt;
-        $endsAt = self::sameLength($reservation, $startsAt);
+        $endsAt = self::endOf($reservation, $startsAt, $people, $settings);
         // The time it has is not checked again: a holiday entered later must not keep the table fixed.
-        if ($hours !== null && $startsAt->getTimestamp() !== $reservation->startsAt->getTimestamp()) {
-            $changes = ['day' => VisitTime::dayOf($hours, $timeZone, $startsAt, $endsAt, $now), 'starts_at' => $startsAt, 'ends_at' => $endsAt];
+        if ($hours !== null && ReservationSteps::isNewTime($reservation, $request)) {
+            $changes = [...$changes, 'day' => VisitTime::dayOf($hours, $timeZone, $startsAt, $endsAt, $now), 'starts_at' => $startsAt];
+        }
+        if ($endsAt->getTimestamp() !== $reservation->endsAt->getTimestamp()) {
+            $changes['ends_at'] = $endsAt;
         }
 
         $wanted = $request->tableIds ?? $reservation->tableIds();
@@ -282,12 +287,25 @@ final readonly class ReservationBook
             Step::Move => true,
             // Past the planned end its table may have been deleted. The guests are there all the same.
             Step::Seat => $wanted !== [] || $endsAt > $now,
+            // Only for more than it has: a new phone number must not fail because the table was
+            // given away after the planned end.
+            Step::Change => ReservationSteps::isNewTime($reservation, $request)
+                || !ReservationSteps::isAt($reservation, $request->tableIds)
+                || $endsAt > max($reservation->endsAt, $now),
             default => false,
         };
+        // The staff can squeeze them in, but has to say so by naming the tables.
+        if ($people > $reservation->people && $people > $reservation->seats() && $request->tableIds === null) {
+            throw new ReservationRefused(
+                ReservationRefused::NO_TABLE,
+                $this->free($salesChannelId, $people, self::from($startsAt, $now, false, $reservation), $endsAt, $now, $reservation)->toArray(),
+                'The tables of the reservation have too few seats for this number of people.',
+            );
+        }
         if ($takesTables) {
             $this->store->assign($reservation->id, $this->take(
                 $salesChannelId,
-                $reservation->people,
+                $people,
                 self::from($startsAt, $now, $request->step === Step::Seat, $reservation),
                 $endsAt,
                 $now,
@@ -385,8 +403,16 @@ final readonly class ReservationBook
         }
     }
 
-    private static function sameLength(Reservation $reservation, \DateTimeImmutable $startsAt): \DateTimeImmutable
+    /**
+     * Another number of people takes the length of today's settings. Else it stays what it was when
+     * the reservation was entered.
+     */
+    private static function endOf(Reservation $reservation, \DateTimeImmutable $startsAt, int $people, ReservationSettings $settings): \DateTimeImmutable
     {
+        if ($people !== $reservation->people) {
+            return self::after($startsAt, $settings->minutesFor($people));
+        }
+
         return $startsAt->setTimestamp($startsAt->getTimestamp() + $reservation->endsAt->getTimestamp() - $reservation->startsAt->getTimestamp());
     }
 

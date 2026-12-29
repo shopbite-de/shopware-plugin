@@ -12,6 +12,7 @@ use PHPUnit\Framework\Attributes\UsesNamespace;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use ShopBite\BusinessHour\BusinessHourCollection;
+use ShopBite\BusinessHour\BusinessHourEntity;
 use ShopBite\BusinessHour\OpeningHours;
 use ShopBite\Holiday\HolidayCollection;
 use ShopBite\Reservation\Api\ReservationRoute;
@@ -20,6 +21,7 @@ use ShopBite\Reservation\ReservationBook;
 use ShopBite\Reservation\ReservationStates;
 use ShopBite\Reservation\ReservationStore;
 use ShopBite\Reservation\RestaurantCalendar;
+use ShopBite\Reservation\Step;
 use ShopBite\Staff\BranchBinding;
 use ShopBite\Time\IsoInstant;
 use Shopware\Core\Framework\Api\Context\AdminApiSource;
@@ -42,6 +44,7 @@ use Symfony\Component\Routing\Attribute\Route;
 #[CoversClass(ReservationBook::class)]
 #[UsesNamespace('ShopBite\Reservation')]
 #[UsesClass(BranchBinding::class)]
+#[UsesClass(BusinessHourEntity::class)]
 #[UsesClass(OpeningHours::class)]
 #[UsesClass(IsoInstant::class)]
 #[AllowMockObjectsWithoutExpectations]
@@ -60,11 +63,16 @@ class ReservationRouteTest extends TestCase
     private string $state = ReservationStates::CONFIRMED;
     private string $startsAt = '2027-01-02 16:00:00.000';
     private bool $isActive = true;
+    private int $people = 2;
+    private bool $isBigTableThere = false;
     /** @var list<array<string, ?string>> tables taken by others */
     private array $uses = [];
     private string $endsAt = '2027-01-02 20:00:00.000';
+    private string $durations = '[{"upToPeople":null,"minutes":120}]';
 
     private FakeConnection $connection;
+    /** Never open, unless a test adds hours. */
+    private BusinessHourCollection $hours;
     private StateMachineRegistry&MockObject $stateMachine;
     private DeferredEvents $events;
     private EventDispatcher $dispatcher;
@@ -74,11 +82,12 @@ class ReservationRouteTest extends TestCase
     protected function setUp(): void
     {
         $this->connection = new FakeConnection($this->read(...));
+        $this->hours = new BusinessHourCollection();
         $this->stateMachine = $this->createMock(StateMachineRegistry::class);
         $this->dispatcher = new EventDispatcher();
         $this->events = new DeferredEvents($this->dispatcher);
         $this->context = new Context(new AdminApiSource(self::USER));
-        $calendar = new RestaurantCalendar($this->connection, $this->nothing(new BusinessHourCollection()), $this->nothing(new HolidayCollection()));
+        $calendar = new RestaurantCalendar($this->connection, $this->nothing($this->hours), $this->nothing(new HolidayCollection()));
         $this->route = new ReservationRoute(
             new ReservationBook(new ReservationStore($this->connection), $calendar, $this->stateMachine, $this->events, new MockClock(self::NOW)),
             new BranchBinding($this->connection),
@@ -105,6 +114,13 @@ class ReservationRouteTest extends TestCase
             'POST ' => ['shopbite_reservation_desk:update'],
             'POST /{id}/{step}' => ['shopbite_reservation_desk:update'],
         ], $privileges);
+    }
+
+    public function testThereIsARouteForEveryStep(): void
+    {
+        $route = new \ReflectionMethod(ReservationRoute::class, 'step')->getAttributes(Route::class)[0]->getArguments();
+
+        self::assertSame(array_column(Step::cases(), 'value'), explode('|', $route['requirements']['step']));
     }
 
     /**
@@ -316,6 +332,233 @@ class ReservationRouteTest extends TestCase
         self::assertSame('2027-01-02 18:01:00.000', $this->connection->parameters[$uses]['to']);
     }
 
+    /**
+     * What a change writes besides revision and step, for the reservation of two from 16:00 to 20:00.
+     *
+     * @return iterable<string, array{array<string, mixed>, array<string, mixed>}>
+     */
+    public static function changes(): iterable
+    {
+        yield 'texts, cleaned as in an entry' => [
+            ['name' => " Anna\u{202E}\n Beispiel ", 'phone' => '0123', 'note' => 'Child seat'],
+            ['name' => 'Anna Beispiel', 'phone' => '0123', 'note' => 'Child seat'],
+        ];
+        yield 'phone and note removed' => [['people' => 1, 'phone' => null, 'note' => ' '], ['people' => 1, 'phone' => null, 'note' => null, 'ends_at' => '2027-01-02 18:00:00.000']];
+        yield 'more people stay longer' => [['people' => 3], ['people' => 3, 'ends_at' => '2027-01-02 21:00:00.000']];
+        yield 'the same number keeps its length, whatever the settings say now' => [['people' => 2, 'name' => 'Anna Beispiel'], ['people' => 2, 'name' => 'Anna Beispiel']];
+        yield 'another table' => [['tableIds' => [self::TABLE_2]], []];
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     * @param array<string, mixed> $written
+     */
+    #[DataProvider('changes')]
+    public function testChangeWritesWhatIsNew(array $body, array $written): void
+    {
+        $this->durations = '[{"upToPeople":2,"minutes":120},{"upToPeople":null,"minutes":300}]';
+        $this->stateMachine->expects($this->never())->method('transition');
+
+        self::assertSame(200, $this->change($body)->getStatusCode());
+        $update = $this->connection->position('UPDATE shopbite_reservation SET revision');
+        self::assertNotNull($update);
+        $values = array_diff_key($this->connection->parameters[$update], ['step' => 1, 'now' => 1, 'id' => 1]);
+        ksort($values);
+        ksort($written);
+        self::assertSame($written, $values);
+        self::assertSame('change', $this->connection->parameters[$update]['step']);
+    }
+
+    public function testChangeMovesTheReservationInTheSameStep(): void
+    {
+        $this->openOnSaturday();
+        $this->durations = '[{"upToPeople":null,"minutes":60}]';
+
+        self::assertSame(200, $this->change(['people' => 3, 'startsAt' => '2027-01-02T20:30:00Z', 'tableIds' => [self::TABLE_2]])->getStatusCode());
+        $update = $this->connection->position('UPDATE shopbite_reservation SET revision');
+        $assigned = $this->connection->position('INSERT INTO shopbite_reservation_table_assignment');
+        self::assertNotNull($update);
+        self::assertNotNull($assigned);
+        self::assertSame(
+            ['people' => 3, 'day' => '2027-01-02', 'starts_at' => '2027-01-02 20:30:00.000', 'ends_at' => '2027-01-02 21:30:00.000'],
+            \array_slice($this->connection->parameters[$update], 0, 4),
+        );
+        self::assertSame(hex2bin(self::TABLE_2), $this->connection->parameters[$assigned]['table']);
+    }
+
+    public function testAnEarlierTimeIsCheckedAlsoWhenTheEndIsNotLater(): void
+    {
+        $this->openOnSaturday();
+        $this->startsAt = '2027-01-02 20:00:00.000';
+        $this->endsAt = '2027-01-02 22:00:00.000';
+        $this->uses = [self::use(self::TABLE_1, 'confirmed', '2027-01-02 18:00:00.000', '2027-01-02 20:00:00.000')];
+
+        self::assertSame([409, 'SHOPBITE__RESERVATION_TABLE_TAKEN'], self::seen($this->change(['name' => 'Anna Beispiel', 'startsAt' => '2027-01-02T19:00:00Z'])));
+        self::assertSame([], $this->writes());
+    }
+
+    public function testAnotherTableHasToBeFree(): void
+    {
+        $this->uses = [self::use(self::TABLE_2, 'confirmed', '2027-01-02 19:00:00.000', '2027-01-02 22:00:00.000')];
+
+        self::assertSame([409, 'SHOPBITE__RESERVATION_TABLE_TAKEN'], self::seen($this->change(['note' => 'Child seat', 'tableIds' => [self::TABLE_2]])));
+        self::assertSame([], $this->writes());
+    }
+
+    public function testARefusedTableComesWithThoseForTheNewNumber(): void
+    {
+        $this->uses = [self::use(self::TABLE_1, 'confirmed', '2027-01-02 19:00:00.000', '2027-01-02 22:00:00.000')];
+        $suggested = fn (int $people): array => self::json($this->change(['people' => $people, 'startsAt' => '2027-01-02T18:30:00Z', 'tableIds' => [self::TABLE_1]]))['errors'][0]['meta']['suggestedTableIds'];
+        $this->openOnSaturday();
+
+        self::assertSame([[self::TABLE_2], []], [$suggested(4), $suggested(5)]);
+    }
+
+    public function testATextDoesNotAskForTables(): void
+    {
+        self::assertSame(200, $this->change(['note' => 'Child seat', 'people' => 2, 'tableIds' => [self::TABLE_1]])->getStatusCode());
+
+        self::assertNull($this->connection->position('AS table_id'));
+        self::assertNull($this->connection->position('shopbite_reservation_table_assignment WHERE reservation_id'));
+    }
+
+    public function testALongerVisitIsCheckedAndWrittenUnderTheLock(): void
+    {
+        $this->durations = '[{"upToPeople":null,"minutes":300}]';
+        self::assertSame(200, $this->change(['people' => 3])->getStatusCode());
+
+        $order = array_map($this->connection->position(...), ['BEGIN', 'FOR UPDATE', 'SELECT LOWER(HEX(a.table_id)) AS table_id', 'UPDATE shopbite_reservation SET revision', 'COMMIT']);
+        self::assertNotContains(null, $order);
+        $sorted = $order;
+        sort($sorted);
+        self::assertSame($sorted, $order);
+        self::assertSame('2027-01-02 21:00:00.000', $this->connection->parameters[$order[2]]['to']);
+    }
+
+    /**
+     * The next visit begins when this one ends, or after the planned end somebody already sits there.
+     *
+     * @return iterable<string, array{array<string, mixed>, bool, array{int, ?string}}>
+     */
+    public static function changesBeforeTheNextVisit(): iterable
+    {
+        $taken = [409, 'SHOPBITE__RESERVATION_TABLE_TAKEN'];
+        yield 'longer' => [['people' => 3], false, $taken];
+        yield 'longer at the named present table' => [['people' => 3, 'tableIds' => [self::TABLE_1]], false, $taken];
+        yield 'longer at another table' => [['people' => 3, 'tableIds' => [self::TABLE_2]], false, [200, null]];
+        yield 'shorter' => [['people' => 1], false, [200, null]];
+        yield 'name' => [['name' => 'Anna Beispiel', 'people' => 2, 'tableIds' => [self::TABLE_1]], false, [200, null]];
+        yield 'name, after the planned end' => [['name' => 'Anna Beispiel', 'people' => 2, 'tableIds' => [self::TABLE_1]], true, [200, null]];
+        yield 'fewer, after the planned end' => [['people' => 1], true, [200, null]];
+        yield 'longer, after the planned end' => [['people' => 3], true, $taken];
+        yield 'longer, but still over by now' => [['people' => 4], true, [200, null]];
+        yield 'fewer at another table, after the planned end' => [['people' => 1, 'tableIds' => [self::TABLE_2]], true, [200, null]];
+    }
+
+    /**
+     * @param array<string, mixed>  $body
+     * @param array{int, ?string}   $expected
+     */
+    #[DataProvider('changesBeforeTheNextVisit')]
+    public function testTheTableIsAskedForOnlyWhenMoreOfItIsNeeded(array $body, bool $isOver, array $expected): void
+    {
+        $this->state = ReservationStates::SEATED;
+        $this->durations = '[{"upToPeople":2,"minutes":60},{"upToPeople":3,"minutes":300},{"upToPeople":null,"minutes":110}]';
+        $this->endsAt = $isOver ? '2027-01-02 17:30:00.000' : '2027-01-02 20:00:00.000';
+        $this->uses = [self::use(self::TABLE_1, 'confirmed', $this->endsAt, '2027-01-02 22:00:00.000')];
+
+        self::assertSame($expected, self::seen($this->change($body)));
+        if ($expected[0] !== 200) {
+            self::assertSame([], $this->writes());
+        }
+    }
+
+    public function testMorePeopleThanSeatsHaveToBeConfirmed(): void
+    {
+        $this->isBigTableThere = true;
+        $refused = $this->change(['people' => 5]);
+
+        self::assertSame([409, 'SHOPBITE__RESERVATION_NO_TABLE'], self::seen($refused));
+        $meta = self::json($refused)['errors'][0]['meta'];
+        self::assertSame([['suggestedTableIds', 'freeTables'], [self::TABLE_2]], [array_keys($meta), $meta['suggestedTableIds']]);
+        self::assertSame([], $this->writes());
+        self::assertSame(200, $this->change(['people' => 4])->getStatusCode());
+        self::assertSame(200, $this->change(['people' => 5, 'tableIds' => [self::TABLE_1]])->getStatusCode());
+    }
+
+    public function testNobodyNeedsAnotherTableForFewerPeople(): void
+    {
+        $this->people = 9;
+
+        self::assertSame(200, $this->change(['people' => 8])->getStatusCode());
+        self::assertSame(200, $this->change(['note' => 'Child seat'])->getStatusCode());
+        self::assertSame([409, 'SHOPBITE__RESERVATION_NO_TABLE'], self::seen($this->change(['people' => 10])));
+    }
+
+    /**
+     * @return iterable<string, array{array<string, mixed>, string}>
+     */
+    public static function wrongChanges(): iterable
+    {
+        yield 'nothing' => [[], 'people'];
+        yield 'nobody' => [['people' => 0], 'people'];
+        yield 'people null' => [['people' => null, 'name' => 'Anna Beispiel'], 'people'];
+        yield 'too many people' => [['people' => 501], 'people'];
+        yield 'name removed' => [['name' => null], 'name'];
+        yield 'long name' => [['name' => str_repeat('ä', 101)], 'name'];
+        yield 'long phone' => [['phone' => str_repeat('1', 41)], 'phone'];
+        yield 'long note' => [['note' => str_repeat('x', 201)], 'note'];
+        yield 'an entry sent as a change' => [['attemptId' => 'attempt-1', 'people' => 3], '*'];
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     */
+    #[DataProvider('wrongChanges')]
+    public function testWrongChangeNamesTheField(array $body, string $field): void
+    {
+        $response = $this->change($body);
+
+        self::assertSame([400, 'SHOPBITE__RESERVATION_INVALID'], self::seen($response));
+        self::assertSame($field, self::json($response)['errors'][0]['meta']['field']);
+        self::assertStringNotContainsString('Anna', (string) $response->getContent());
+        self::assertSame([], $this->writes());
+    }
+
+    public function testOnlyChangeTakesDetails(): void
+    {
+        self::assertSame([400, 'SHOPBITE__RESERVATION_INVALID'], self::seen($this->route->step(self::CHANNEL, self::ID, 'move', self::body(['revision' => 3, 'people' => 3, 'tableIds' => [self::TABLE_2]]), $this->context)));
+    }
+
+    public function testFreeTablesForAChangeKnowTheNewLength(): void
+    {
+        $this->durations = '[{"upToPeople":null,"minutes":300}]';
+        $endsAt = fn (array $query): string => self::json($this->route->freeTables(self::CHANNEL, new Request(['reservationId' => self::ID, ...$query]), $this->context))['endsAt'];
+
+        self::assertSame('2027-01-02T21:00:00+01:00', $endsAt([]));
+        self::assertSame('2027-01-02T21:00:00+01:00', $endsAt(['people' => '3']));
+        self::assertSame('2027-01-02T21:00:00+01:00', $endsAt(['people' => '2', 'step' => 'change']));
+        self::assertSame('2027-01-02T22:00:00+01:00', $endsAt(['people' => '3', 'step' => 'change']));
+        self::assertSame([400, 'SHOPBITE__RESERVATION_INVALID'], self::seen($this->route->freeTables(self::CHANNEL, new Request(['step' => 'change']), $this->context)));
+        self::assertSame([400, 'SHOPBITE__RESERVATION_INVALID'], self::seen($this->route->freeTables(self::CHANNEL, new Request(['reservationId' => self::ID, 'step' => 'move']), $this->context)));
+    }
+
+    private function openOnSaturday(): void
+    {
+        $hours = new BusinessHourEntity();
+        $hours->setUniqueIdentifier('saturday');
+        $hours->assign(['dayOfWeek' => 6, 'openingTime' => '00:00', 'closingTime' => '24:00']);
+        $this->hours->add($hours);
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     */
+    private function change(array $body): JsonResponse
+    {
+        return $this->route->step(self::CHANNEL, self::ID, 'change', self::body(['revision' => 3, ...$body]), $this->context);
+    }
+
     private function moveTo(string $tableId): JsonResponse
     {
         return $this->route->step(self::CHANNEL, self::ID, 'move', self::body(['revision' => 3, 'tableIds' => [$tableId]]), $this->context);
@@ -352,14 +595,14 @@ class ReservationRouteTest extends TestCase
      */
     private function read(string $sql, array $parameters): mixed
     {
-        $table = fn (string $id): array => ['id' => $id, 'name' => 'T', 'room_id' => 'r', 'room_name' => 'R', 'min_people' => '1', 'max_people' => '4', 'active' => $this->isActive ? '1' : '0'];
+        $table = fn (string $id): array => ['id' => $id, 'name' => 'T', 'room_id' => 'r', 'room_name' => 'R', 'min_people' => '1', 'max_people' => $this->isBigTableThere && $id === self::TABLE_2 ? '6' : '4', 'active' => $this->isActive ? '1' : '0'];
 
         return match (true) {
             str_contains($sql, 'SELECT custom_fields') => json_encode(['shopbite_sales_channel_ids' => $this->branch === null ? [] : [$this->branch]], \JSON_THROW_ON_ERROR),
             str_contains($sql, 'FROM sales_channel ') => ['id' => $parameters['id']],
             str_contains($sql, 'SELECT * FROM shopbite_reservation_settings') => [
                 'mode' => $this->mode,
-                'durations' => '[{"upToPeople":null,"minutes":120}]',
+                'durations' => $this->durations,
                 'delete_after_days' => '10',
                 'tables_revision' => '1',
                 'last_deletion_at' => null,
@@ -375,7 +618,7 @@ class ReservationRouteTest extends TestCase
                 'starts_at' => $this->startsAt,
                 'ends_at' => $this->endsAt,
                 'freed_at' => null,
-                'people' => '2',
+                'people' => (string) $this->people,
                 'name' => 'Anna Muster',
                 'phone' => null,
                 'note' => null,
