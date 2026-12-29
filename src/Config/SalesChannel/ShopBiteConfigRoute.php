@@ -55,6 +55,7 @@ final readonly class ShopBiteConfigRoute
             $this->getOptionalString('googleBusinessProfileUrl', $salesChannelId),
             $settings['menuCategoryId'],
             $this->leadTimes->storefront($salesChannelId, $context->getContext()),
+            $settings['preorderDays'],
         ));
     }
 

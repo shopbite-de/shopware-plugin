@@ -90,6 +90,12 @@ class ShopBiteConfigRouteTest extends TestCase
         $this->assertSame(self::NAVIGATION, $this->load('sales-channel-id', ['isCheckoutEnabled' => true])->menuCategoryId);
     }
 
+    public function testPreorderDaysAreOffByDefault(): void
+    {
+        $this->assertSame(0, $this->load('sales-channel-id', [])->jsonSerialize()['preorderDays']);
+        $this->assertSame(7, $this->load('sales-channel-id', ['preorderDays' => 7])->jsonSerialize()['preorderDays']);
+    }
+
     public function testUnsetSwitchMeansOpenLikeInTheOrderCheck(): void
     {
         $this->assertTrue($this->load('sales-channel-id', [])->isCheckoutEnabled);
@@ -131,7 +137,7 @@ class ShopBiteConfigRouteTest extends TestCase
     public function testLoadReadsValuesOfTheContextSalesChannel(): void
     {
         $systemConfigService = $this->createMock(SystemConfigService::class);
-        $systemConfigService->expects($this->exactly(8))
+        $systemConfigService->expects($this->exactly(9))
             ->method('get')
             ->willReturnCallback(static function (string $key, ?string $salesChannelId): mixed {
                 static::assertSame('other-sales-channel-id', $salesChannelId);
