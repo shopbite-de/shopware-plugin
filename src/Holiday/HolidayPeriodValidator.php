@@ -6,7 +6,7 @@ namespace ShopBite\Holiday;
 
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
-use ShopBite\Checkout\Cart\Ordering\OrderingWindowValidator;
+use ShopBite\BusinessHour\OpeningHours;
 use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\DeleteCommand;
 use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\InsertCommand;
 use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\WriteCommand;
@@ -138,13 +138,7 @@ final readonly class HolidayPeriodValidator implements EventSubscriberInterface
      */
     private static function timeZone(array $salesChannel): \DateTimeZone
     {
-        $timeZone = $salesChannel['business_time_zone'] ?? null;
-
-        try {
-            return new \DateTimeZone(\is_string($timeZone) && $timeZone !== '' ? $timeZone : OrderingWindowValidator::DEFAULT_TIME_ZONE);
-        } catch (\Exception) {
-            return new \DateTimeZone(OrderingWindowValidator::DEFAULT_TIME_ZONE);
-        }
+        return OpeningHours::timeZone($salesChannel['business_time_zone'] ?? null);
     }
 
     private static function day(string $instant, \DateTimeZone $timeZone): string
