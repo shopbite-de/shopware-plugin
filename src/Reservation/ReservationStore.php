@@ -1,0 +1,541 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ShopBite\Reservation;
+
+use Doctrine\DBAL\ArrayParameterType;
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Exception\RetryableException;
+use Shopware\Core\Defaults;
+use Shopware\Core\Framework\Uuid\Uuid;
+
+/**
+ * The tables of the reservation book in plain SQL. Every read leaves out what is past its deletion
+ * period (`$keptSince`), whether the task has run or not.
+ *
+ * Not under a transaction of the caller: locked() has to begin its own.
+ */
+final readonly class ReservationStore
+{
+    /** How long a request waits for the book of its restaurant before it is refused as BUSY. */
+    private const int LOCK_WAIT_SECONDS = 5;
+
+    /** When a reservation counts as ended for its deletion. */
+    private const string ENDED = 'LEAST(r.ends_at, COALESCE(r.cancelled_at, r.ends_at))';
+
+    /** Until when a reservation takes its tables. */
+    private const string TAKEN_UNTIL = 'LEAST(r.ends_at, COALESCE(r.freed_at, r.ends_at))';
+
+    private const array IDS = ['ids' => ArrayParameterType::BINARY, 'blocking' => ArrayParameterType::STRING];
+
+    /** @psalm-suppress PossiblyUnusedMethod Constructed by the container */
+    public function __construct(private Connection $connection)
+    {
+    }
+
+    public static function moment(mixed $stored): ?\DateTimeImmutable
+    {
+        return \is_string($stored) ? new \DateTimeImmutable($stored, new \DateTimeZone('UTC')) : null;
+    }
+
+    /**
+     * Runs one piece of work while no other request changes this restaurant's book, in one
+     * transaction. The lock is the restaurant's settings row, taken by the first statement: what
+     * is read afterwards is what the request before it has committed. Other restaurants and orders
+     * do not wait (they never touch this row; the sales channel's row must not be locked, because
+     * every order refers to it).
+     *
+     * Nothing slow and no event belongs in here. A request that waits too long or loses a deadlock
+     * is refused, not tried again: whoever sent it sends it again (attemptId, revision).
+     *
+     * @template T
+     *
+     * @param callable(ReservationSettings): T $work
+     *
+     * @return T
+     */
+    public function locked(string $salesChannelId, callable $work): mixed
+    {
+        $this->connection->executeStatement('SET SESSION innodb_lock_wait_timeout = ' . self::LOCK_WAIT_SECONDS);
+
+        try {
+            return $this->connection->transactional(fn (): mixed => $work(ReservationSettings::fromRow($this->connection->fetchAssociative(
+                'SELECT * FROM shopbite_reservation_settings WHERE sales_channel_id = :channel FOR UPDATE',
+                ['channel' => Uuid::fromHexToBytes($salesChannelId)],
+            ))));
+        } catch (RetryableException) {
+            throw new ReservationRefused(ReservationRefused::BUSY);
+        } finally {
+            $this->connection->executeStatement('SET SESSION innodb_lock_wait_timeout = DEFAULT');
+        }
+    }
+
+    public function settings(string $salesChannelId): ReservationSettings
+    {
+        return ReservationSettings::fromRow($this->connection->fetchAssociative(
+            'SELECT * FROM shopbite_reservation_settings WHERE sales_channel_id = :channel',
+            ['channel' => Uuid::fromHexToBytes($salesChannelId)],
+        ));
+    }
+
+    /**
+     * Makes sure there is a row to lock.
+     */
+    public function createSettings(string $salesChannelId, \DateTimeImmutable $now): void
+    {
+        $default = new ReservationSettings();
+        $this->connection->executeStatement(
+            'INSERT INTO shopbite_reservation_settings (sales_channel_id, mode, durations, delete_after_days, created_at)
+             VALUES (:channel, :mode, :durations, :days, :now)
+             ON DUPLICATE KEY UPDATE sales_channel_id = sales_channel_id',
+            ['channel' => Uuid::fromHexToBytes($salesChannelId), 'now' => self::stored($now), ...self::settingValues($default)],
+        );
+    }
+
+    public function writeSettings(string $salesChannelId, ReservationSettings $settings, \DateTimeImmutable $now): void
+    {
+        $this->connection->executeStatement(
+            'UPDATE shopbite_reservation_settings
+             SET mode = :mode, durations = :durations, delete_after_days = :days, updated_at = :now
+             WHERE sales_channel_id = :channel',
+            ['channel' => Uuid::fromHexToBytes($salesChannelId), 'now' => self::stored($now), ...self::settingValues($settings)],
+        );
+    }
+
+    public function find(string $salesChannelId, string $id, \DateTimeImmutable $keptSince): ?Reservation
+    {
+        return $this->reservations('r.sales_channel_id = :channel AND r.id = :id', [
+            'channel' => Uuid::fromHexToBytes($salesChannelId),
+            'id' => Uuid::fromHexToBytes($id),
+        ], $keptSince)[0] ?? null;
+    }
+
+    public function idOfAttempt(string $salesChannelId, string $attemptId): ?string
+    {
+        $id = $this->connection->fetchOne(
+            'SELECT LOWER(HEX(id)) FROM shopbite_reservation WHERE sales_channel_id = :channel AND attempt_id = :attempt',
+            ['channel' => Uuid::fromHexToBytes($salesChannelId), 'attempt' => $attemptId],
+        );
+
+        return \is_string($id) ? $id : null;
+    }
+
+    /**
+     * @return list<Reservation> by start
+     */
+    public function ofDays(string $salesChannelId, string $from, string $until, \DateTimeImmutable $keptSince): array
+    {
+        return $this->reservations('r.sales_channel_id = :channel AND r.day BETWEEN :from AND :until', [
+            'channel' => Uuid::fromHexToBytes($salesChannelId),
+            'from' => $from,
+            'until' => $until,
+        ], $keptSince);
+    }
+
+    /**
+     * @return list<DiningTable> in the order of the restaurant, also those that are switched off
+     */
+    public function tables(string $salesChannelId): array
+    {
+        return array_map(self::table(...), $this->connection->fetchAllAssociative(
+            'SELECT ' . self::tableColumns() . '
+             FROM shopbite_reservation_table t
+             INNER JOIN shopbite_reservation_room room ON room.id = t.room_id
+             WHERE room.sales_channel_id = :channel
+             ORDER BY room.position, t.position, t.id',
+            ['channel' => Uuid::fromHexToBytes($salesChannelId)],
+        ));
+    }
+
+    /**
+     * The tables that a reservation takes at some moment of [from, to).
+     *
+     * @return list<string>
+     */
+    public function takenTableIds(string $salesChannelId, \DateTimeImmutable $from, \DateTimeImmutable $to, ?string $exceptId): array
+    {
+        /** @var list<string> $ids */
+        $ids = $this->connection->fetchFirstColumn(
+            'SELECT DISTINCT LOWER(HEX(a.table_id))
+             FROM shopbite_reservation r
+             INNER JOIN state_machine_state s ON s.id = r.state_id
+             INNER JOIN shopbite_reservation_table_assignment a ON a.reservation_id = r.id
+             WHERE r.sales_channel_id = :channel AND r.id <> :except AND s.technical_name IN (:blocking)
+               AND r.starts_at < :to AND ' . self::TAKEN_UNTIL . ' > :from
+               AND r.starts_at > :earliest',
+            [
+                'channel' => Uuid::fromHexToBytes($salesChannelId),
+                'except' => $exceptId === null ? '' : Uuid::fromHexToBytes($exceptId),
+                'blocking' => ReservationStates::BLOCKING,
+                'from' => self::stored($from),
+                'to' => self::stored($to),
+                // No visit is longer: keeps the search to the index range around the moment.
+                'earliest' => self::stored($from->setTimestamp($from->getTimestamp() - 60 * ReservationSettings::MAX_MINUTES - 60)),
+            ],
+            self::IDS,
+        );
+
+        return $ids;
+    }
+
+    public function insert(string $salesChannelId, string $id, Entry $entry, string $day, \DateTimeImmutable $endsAt, \DateTimeImmutable $now): void
+    {
+        $this->connection->executeStatement(
+            'INSERT INTO shopbite_reservation
+                (id, sales_channel_id, state_id, attempt_id, revision, day, starts_at, ends_at, people, name, phone, note, created_at)
+             SELECT :id, :channel, s.id, :attempt, 1, :day, :startsAt, :endsAt, :people, :name, :phone, :note, :now
+             FROM state_machine_state s
+             INNER JOIN state_machine m ON m.id = s.state_machine_id
+             WHERE m.technical_name = :machine AND s.technical_name = :state',
+            [
+                'id' => Uuid::fromHexToBytes($id),
+                'channel' => Uuid::fromHexToBytes($salesChannelId),
+                'attempt' => $entry->attemptId,
+                'day' => $day,
+                'startsAt' => self::stored($entry->startsAt),
+                'endsAt' => self::stored($endsAt),
+                'people' => $entry->people,
+                'name' => $entry->name,
+                'phone' => $entry->phone,
+                'note' => $entry->note,
+                'now' => self::stored($now),
+                'machine' => ReservationStates::MACHINE,
+                'state' => ReservationStates::CONFIRMED,
+            ],
+        );
+    }
+
+    /**
+     * Counts the revision up and notes the step; the state is written by the state machine.
+     *
+     * @param array{day?: string, starts_at?: \DateTimeImmutable, ends_at?: \DateTimeImmutable, freed_at?: \DateTimeImmutable, cancelled_at?: \DateTimeImmutable} $changes
+     */
+    public function update(string $id, Step $step, array $changes, \DateTimeImmutable $now): void
+    {
+        $values = array_map(static fn (string|\DateTimeImmutable $value): string => \is_string($value) ? $value : self::stored($value), $changes);
+        $assignments = implode('', array_map(static fn (string $column): string => \sprintf(', %1$s = :%1$s', $column), array_keys($values)));
+        $this->connection->executeStatement(
+            'UPDATE shopbite_reservation SET revision = revision + 1, last_step = :step, updated_at = :now' . $assignments . ' WHERE id = :id',
+            [...$values, 'step' => $step->value, 'now' => self::stored($now), 'id' => Uuid::fromHexToBytes($id)],
+        );
+    }
+
+    /**
+     * @param list<string> $tableIds
+     */
+    public function assign(string $id, array $tableIds): void
+    {
+        $this->connection->executeStatement('DELETE FROM shopbite_reservation_table_assignment WHERE reservation_id = :id', ['id' => Uuid::fromHexToBytes($id)]);
+        foreach ($tableIds as $tableId) {
+            $this->connection->executeStatement(
+                'INSERT INTO shopbite_reservation_table_assignment (reservation_id, table_id) VALUES (:id, :table)',
+                ['id' => Uuid::fromHexToBytes($id), 'table' => Uuid::fromHexToBytes($tableId)],
+            );
+        }
+    }
+
+    /**
+     * Rooms with their tables in the order of the restaurant.
+     *
+     * @return list<array{id: string, name: string, active: bool, tables: list<array{id: string, name: string, minPeople: int, maxPeople: int, active: bool}>}>
+     */
+    public function rooms(string $salesChannelId): array
+    {
+        $channel = ['channel' => Uuid::fromHexToBytes($salesChannelId)];
+        $tables = [];
+        foreach ($this->connection->fetchAllAssociative(
+            'SELECT LOWER(HEX(t.id)) AS id, LOWER(HEX(t.room_id)) AS room_id, t.name, t.min_people, t.max_people, t.active
+             FROM shopbite_reservation_table t
+             INNER JOIN shopbite_reservation_room room ON room.id = t.room_id
+             WHERE room.sales_channel_id = :channel
+             ORDER BY t.position, t.id',
+            $channel,
+        ) as $row) {
+            $tables[(string) $row['room_id']][] = [
+                'id' => (string) $row['id'],
+                'name' => (string) $row['name'],
+                'minPeople' => (int) $row['min_people'],
+                'maxPeople' => (int) $row['max_people'],
+                'active' => (bool) $row['active'],
+            ];
+        }
+
+        return array_map(static fn (array $row): array => [
+            'id' => (string) $row['id'],
+            'name' => (string) $row['name'],
+            'active' => (bool) $row['active'],
+            'tables' => $tables[(string) $row['id']] ?? [],
+        ], $this->connection->fetchAllAssociative(
+            'SELECT LOWER(HEX(id)) AS id, name, active FROM shopbite_reservation_room WHERE sales_channel_id = :channel ORDER BY position, id',
+            $channel,
+        ));
+    }
+
+    /**
+     * How many reservations each table has to come. Tables without one are left out.
+     *
+     * @return array<string, int>
+     */
+    public function upcoming(string $salesChannelId, \DateTimeImmutable $now): array
+    {
+        /** @var array<string, int|string> $counts */
+        $counts = $this->connection->fetchAllKeyValue(
+            'SELECT LOWER(HEX(a.table_id)), COUNT(*)
+             FROM shopbite_reservation r
+             INNER JOIN state_machine_state s ON s.id = r.state_id
+             INNER JOIN shopbite_reservation_table_assignment a ON a.reservation_id = r.id
+             WHERE r.sales_channel_id = :channel AND s.technical_name IN (:blocking) AND ' . self::TAKEN_UNTIL . ' > :now
+             GROUP BY a.table_id',
+            ['channel' => Uuid::fromHexToBytes($salesChannelId), 'blocking' => ReservationStates::BLOCKING, 'now' => self::stored($now)],
+            self::IDS,
+        );
+
+        return array_map(\intval(...), $counts);
+    }
+
+    /**
+     * Whether one of the ids is a room or table of another sales channel.
+     *
+     * @param list<string> $ids
+     */
+    public function belongToOthers(string $salesChannelId, array $ids): bool
+    {
+        if ($ids === []) {
+            return false;
+        }
+
+        return $this->connection->fetchOne(
+            'SELECT 1 FROM shopbite_reservation_room WHERE id IN (:ids) AND sales_channel_id <> :channel
+             UNION ALL
+             SELECT 1 FROM shopbite_reservation_table t INNER JOIN shopbite_reservation_room room ON room.id = t.room_id
+             WHERE t.id IN (:ids) AND room.sales_channel_id <> :channel
+             LIMIT 1',
+            ['ids' => Uuid::fromHexToBytesList($ids), 'channel' => Uuid::fromHexToBytes($salesChannelId)],
+            self::IDS,
+        ) !== false;
+    }
+
+    /**
+     * Writes rooms and tables as given and deletes the others of the sales channel.
+     */
+    public function replaceRooms(string $salesChannelId, RoomPlan $plan, \DateTimeImmutable $now): void
+    {
+        $channel = Uuid::fromHexToBytes($salesChannelId);
+        foreach ($plan->rooms as $position => $room) {
+            $this->connection->executeStatement(
+                'INSERT INTO shopbite_reservation_room (id, sales_channel_id, name, position, active, created_at)
+                 VALUES (:id, :channel, :name, :position, :active, :now)
+                 ON DUPLICATE KEY UPDATE name = :name, position = :position, active = :active, updated_at = :now',
+                ['id' => Uuid::fromHexToBytes($room['id']), 'channel' => $channel, 'name' => $room['name'], 'position' => $position, 'active' => (int) $room['active'], 'now' => self::stored($now)],
+            );
+            foreach ($room['tables'] as $tablePosition => $table) {
+                $this->connection->executeStatement(
+                    'INSERT INTO shopbite_reservation_table (id, room_id, name, min_people, max_people, position, active, created_at)
+                     VALUES (:id, :room, :name, :min, :max, :position, :active, :now)
+                     ON DUPLICATE KEY UPDATE room_id = :room, name = :name, min_people = :min, max_people = :max, position = :position, active = :active, updated_at = :now',
+                    [
+                        'id' => Uuid::fromHexToBytes($table['id']),
+                        'room' => Uuid::fromHexToBytes($room['id']),
+                        'name' => $table['name'],
+                        'min' => $table['minPeople'],
+                        'max' => $table['maxPeople'],
+                        'position' => $tablePosition,
+                        'active' => (int) $table['active'],
+                        'now' => self::stored($now),
+                    ],
+                );
+            }
+        }
+        // An id that cannot exist, because an empty list is no valid SQL.
+        $kept = static fn (array $ids): array => $ids === [] ? [str_repeat("\0", 16)] : Uuid::fromHexToBytesList($ids);
+        $this->connection->executeStatement(
+            'DELETE t FROM shopbite_reservation_table t INNER JOIN shopbite_reservation_room room ON room.id = t.room_id
+             WHERE room.sales_channel_id = :channel AND t.id NOT IN (:ids)',
+            ['channel' => $channel, 'ids' => $kept($plan->tableIds())],
+            self::IDS,
+        );
+        $this->connection->executeStatement(
+            'DELETE FROM shopbite_reservation_room WHERE sales_channel_id = :channel AND id NOT IN (:ids)',
+            ['channel' => $channel, 'ids' => $kept($plan->roomIds())],
+            self::IDS,
+        );
+        $this->connection->executeStatement(
+            'UPDATE shopbite_reservation_settings SET tables_revision = tables_revision + 1, updated_at = :now WHERE sales_channel_id = :channel',
+            ['channel' => $channel, 'now' => self::stored($now)],
+        );
+    }
+
+    /**
+     * @return list<string> the sales channels that have a book, switched on or off
+     */
+    public function salesChannelIds(): array
+    {
+        /** @var list<string> $ids */
+        $ids = $this->connection->fetchFirstColumn('SELECT LOWER(HEX(sales_channel_id)) FROM shopbite_reservation_settings');
+
+        return $ids;
+    }
+
+    /**
+     * Deletes up to $limit reservations that ended before the moment, with their tables (foreign
+     * key) and state history.
+     *
+     * @return int how many
+     */
+    public function deleteEndedBefore(string $salesChannelId, \DateTimeImmutable $keptSince, int $limit): int
+    {
+        /** @var list<string> $ids binary */
+        $ids = $this->connection->fetchFirstColumn(
+            'SELECT r.id FROM shopbite_reservation r WHERE r.sales_channel_id = :channel AND ' . self::ENDED . ' < :keptSince LIMIT ' . $limit,
+            ['channel' => Uuid::fromHexToBytes($salesChannelId), 'keptSince' => self::stored($keptSince)],
+        );
+        if ($ids === []) {
+            return 0;
+        }
+        $this->connection->executeStatement(
+            'DELETE FROM state_machine_history WHERE referenced_id IN (:ids) AND entity_name = :entity',
+            ['ids' => $ids, 'entity' => ReservationDefinition::ENTITY_NAME],
+            self::IDS,
+        );
+        $this->connection->executeStatement('DELETE FROM shopbite_reservation WHERE id IN (:ids)', ['ids' => $ids], self::IDS);
+
+        return \count($ids);
+    }
+
+    /**
+     * The state history of reservations that are gone in another way, with their sales channel.
+     */
+    public function deleteOrphanedHistory(): void
+    {
+        $this->connection->executeStatement(
+            'DELETE h FROM state_machine_history h
+             INNER JOIN state_machine m ON m.id = h.state_machine_id AND m.technical_name = :machine
+             LEFT JOIN shopbite_reservation r ON r.id = h.referenced_id
+             WHERE r.id IS NULL',
+            ['machine' => ReservationStates::MACHINE],
+        );
+    }
+
+    public function noteDeletion(string $salesChannelId, \DateTimeImmutable $now): void
+    {
+        $this->connection->executeStatement(
+            'UPDATE shopbite_reservation_settings SET last_deletion_at = :now WHERE sales_channel_id = :channel',
+            ['channel' => Uuid::fromHexToBytes($salesChannelId), 'now' => self::stored($now)],
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $parameters
+     *
+     * @return list<Reservation>
+     */
+    private function reservations(string $where, array $parameters, \DateTimeImmutable $keptSince): array
+    {
+        $rows = $this->connection->fetchAllAssociative(
+            'SELECT r.*, s.technical_name AS state
+             FROM shopbite_reservation r
+             INNER JOIN state_machine_state s ON s.id = r.state_id
+             WHERE ' . $where . ' AND ' . self::ENDED . ' >= :keptSince
+             ORDER BY r.starts_at, r.created_at, r.id',
+            [...$parameters, 'keptSince' => self::stored($keptSince)],
+        );
+        if ($rows === []) {
+            return [];
+        }
+        $ids = array_column($rows, 'id');
+
+        $tables = [];
+        foreach ($this->connection->fetchAllAssociative(
+            'SELECT a.reservation_id, ' . self::tableColumns() . '
+             FROM shopbite_reservation_table_assignment a
+             INNER JOIN shopbite_reservation_table t ON t.id = a.table_id
+             INNER JOIN shopbite_reservation_room room ON room.id = t.room_id
+             WHERE a.reservation_id IN (:ids)
+             ORDER BY room.position, t.position, t.id',
+            ['ids' => $ids],
+            self::IDS,
+        ) as $row) {
+            $tables[(string) $row['reservation_id']][] = self::table($row);
+        }
+
+        // The last row of each reservation wins. Ids count up, for two changes in one millisecond.
+        $changes = $this->connection->fetchAllAssociativeIndexed(
+            'SELECT h.referenced_id, h.created_at, u.username, TRIM(CONCAT(u.first_name, \' \', u.last_name)) AS name
+             FROM state_machine_history h
+             LEFT JOIN `user` u ON u.id = h.user_id
+             WHERE h.referenced_id IN (:ids) AND h.entity_name = :entity
+             ORDER BY h.created_at, h.id',
+            ['ids' => $ids, 'entity' => ReservationDefinition::ENTITY_NAME],
+            self::IDS,
+        );
+
+        return array_map(static function (array $row) use ($tables, $changes): Reservation {
+            $id = (string) $row['id'];
+            $change = $changes[$id] ?? ['created_at' => null, 'username' => null, 'name' => null];
+            $changedBy = (string) ($change['name'] ?? '') !== '' ? $change['name'] : $change['username'];
+
+            return new Reservation(
+                Uuid::fromBytesToHex($id),
+                (int) $row['revision'],
+                Step::tryFrom((string) $row['last_step']),
+                (string) $row['state'],
+                (string) $row['day'],
+                self::required($row['starts_at']),
+                self::required($row['ends_at']),
+                self::moment($row['freed_at']),
+                (int) $row['people'],
+                (string) $row['name'],
+                $row['phone'] === null ? null : (string) $row['phone'],
+                $row['note'] === null ? null : (string) $row['note'],
+                $tables[$id] ?? [],
+                self::required($row['created_at']),
+                self::moment($change['created_at']),
+                $changedBy === null ? null : (string) $changedBy,
+            );
+        }, $rows);
+    }
+
+    private static function tableColumns(): string
+    {
+        return 'LOWER(HEX(t.id)) AS id, t.name, LOWER(HEX(room.id)) AS room_id, room.name AS room_name, t.min_people, t.max_people, (t.active AND room.active) AS active';
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     */
+    private static function table(array $row): DiningTable
+    {
+        return new DiningTable(
+            (string) $row['id'],
+            (string) $row['name'],
+            (string) $row['room_id'],
+            (string) $row['room_name'],
+            (int) $row['min_people'],
+            (int) $row['max_people'],
+            (bool) $row['active'],
+        );
+    }
+
+    /**
+     * @return array{mode: string, durations: string, days: int}
+     */
+    private static function settingValues(ReservationSettings $settings): array
+    {
+        return [
+            'mode' => $settings->mode,
+            'durations' => json_encode($settings->durations, \JSON_THROW_ON_ERROR),
+            'days' => $settings->deleteAfterDays,
+        ];
+    }
+
+    private static function required(mixed $stored): \DateTimeImmutable
+    {
+        return new \DateTimeImmutable((string) $stored, new \DateTimeZone('UTC'));
+    }
+
+    private static function stored(\DateTimeImmutable $moment): string
+    {
+        return $moment->setTimezone(new \DateTimeZone('UTC'))->format(Defaults::STORAGE_DATE_TIME_FORMAT);
+    }
+}

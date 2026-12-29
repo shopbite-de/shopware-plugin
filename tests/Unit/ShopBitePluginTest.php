@@ -97,10 +97,17 @@ class ShopBitePluginTest extends TestCase
 
         $this->plugin->uninstall($this->uninstallContext(false));
 
-        $this->assertCount(4, $this->statements);
         $this->assertStringContainsString('remembered.previous_delivery_time_id', $this->statements[1]);
         $this->assertSame('DROP TABLE IF EXISTS shopbite_shipping_method_delivery_time', $this->statements[2]);
-        $this->assertStringContainsString('DELETE FROM system_config', $this->statements[3]);
+        // Guest data goes with the tables, and the state machine before its first state.
+        $this->assertSame([
+            'DROP TABLE IF EXISTS shopbite_reservation_table_assignment',
+            'DROP TABLE IF EXISTS shopbite_reservation_table',
+            'DROP TABLE IF EXISTS shopbite_reservation_room',
+            'DROP TABLE IF EXISTS shopbite_reservation_settings',
+            'DROP TABLE IF EXISTS shopbite_reservation',
+        ], \array_slice($this->statements, 3, 5));
+        $this->assertStringContainsString('DELETE FROM system_config', $this->statements[array_key_last($this->statements)]);
     }
 
     public function testUninstallKeepingUserDataKeepsTheTable(): void
@@ -111,6 +118,7 @@ class ShopBitePluginTest extends TestCase
 
         $this->assertNotContains('DROP TABLE IF EXISTS shopbite_shipping_method_delivery_time', $this->statements);
         $this->assertStringNotContainsString('system_config', implode("\n", $this->statements));
+        $this->assertStringNotContainsString('reservation', implode("\n", $this->statements));
     }
 
     public function testDeactivateIsRefusedWhileMinutesAreInUse(): void

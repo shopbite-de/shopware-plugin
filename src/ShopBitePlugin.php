@@ -10,6 +10,7 @@ use Override;
 use function Psl\Type\instance_of;
 
 use ShopBite\Fulfillment\MinuteDeliveryTimes;
+use ShopBite\Reservation\ReservationRemoval;
 use ShopBite\Service\CustomFieldsInstaller;
 use ShopBite\Service\FoodLabelInstaller;
 use ShopBite\Service\OrderPrinterRoleInstaller;
@@ -48,6 +49,7 @@ final class ShopBitePlugin extends Plugin
         }
 
         $this->getMinuteDeliveryTimes()->dropTable();
+        ReservationRemoval::run($this->getConnection());
         // Shopware removes only the values of the fields in config.xml.
         $this->getConnection()->executeStatement(
             'DELETE FROM system_config WHERE configuration_key = :key',
