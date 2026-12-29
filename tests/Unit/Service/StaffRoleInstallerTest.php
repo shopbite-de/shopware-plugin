@@ -48,6 +48,24 @@ class StaffRoleInstallerTest extends TestCase
         static::assertContains('order:update', StaffRoleInstaller::PERSONAL_PRIVILEGES);
     }
 
+    public function testBothKeepTheReservationBookAndOnlyManagementSetsItUp(): void
+    {
+        $reservations = static fn (array $privileges): array => array_values(array_filter(
+            $privileges,
+            static fn (string $privilege): bool => str_starts_with($privilege, 'shopbite_reservation'),
+        ));
+
+        // Never a privilege on the entity shopbite_reservation: Shopware's generic routes stay closed.
+        static::assertSame(
+            ['shopbite_reservation_desk:read', 'shopbite_reservation_desk:update', 'shopbite_reservation_setup:update'],
+            $reservations(StaffRoleInstaller::MANAGEMENT_PRIVILEGES),
+        );
+        static::assertSame(
+            ['shopbite_reservation_desk:read', 'shopbite_reservation_desk:update'],
+            $reservations(StaffRoleInstaller::PERSONAL_PRIVILEGES),
+        );
+    }
+
     public function testInstallCreatesBothRolesWithFixedIds(): void
     {
         $this->expectSearch([]);
