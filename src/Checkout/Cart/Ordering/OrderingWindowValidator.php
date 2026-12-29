@@ -26,6 +26,8 @@ use Symfony\Component\Clock\NativeClock;
  * Blocks orders from the Store API while ordering is paused for the sales
  * channel, on holidays and outside the opening hours (see OrderingWindow), using the lead time
  * (delivery time) of the cart's selected shipping method.
+ * While an order with a wished moment is placed (WishedMoments), that moment is checked instead of
+ * now, and an order for a later day is noted for PreorderSubscriber.
  * Orders entered in the administration (Admin API, or the order proxy with
  * its price overwrite permission) are not checked, nor is an empty cart.
  *
@@ -49,6 +51,7 @@ final readonly class OrderingWindowValidator implements CartValidatorInterface
         private ShippingMethodLeadTimes $leadTimes,
         private EntityRepository $businessHourRepository,
         private EntityRepository $holidayRepository,
+        private WishedMoments $wishes,
         private ClockInterface $clock = new NativeClock(),
     ) {
     }
@@ -71,6 +74,13 @@ final readonly class OrderingWindowValidator implements CartValidatorInterface
             return;
         }
 
+        $wish = $this->wishes->of($context);
+        if ($wish !== null && $wish->moment === null) {
+            $errors->add(new OrderingClosedError(OrderingWindow::WISH_UNREADABLE));
+
+            return;
+        }
+
         $now = $this->clock->now();
 
         $hoursCriteria = new Criteria();
@@ -89,7 +99,13 @@ final readonly class OrderingWindowValidator implements CartValidatorInterface
             $this->leadTimes->leadTimeMinutes($this->shippingMethod($cart, $context), $context->getContext()),
         );
 
-        $reason = $window->closedReason($now);
+        if ($wish?->moment !== null) {
+            $decision = $window->decide($now, $wish->moment, $settings['preorderDays']);
+            $this->wishes->decide($context, $wish, $decision->preorder);
+            $reason = $decision->refusal;
+        } else {
+            $reason = $window->closedReason($now);
+        }
         if ($reason !== null) {
             $errors->add(new OrderingClosedError($reason));
         }

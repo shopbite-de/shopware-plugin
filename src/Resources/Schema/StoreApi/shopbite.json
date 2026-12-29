@@ -38,6 +38,26 @@
         ]
       }
     },
+    "/checkout/order": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "shopbiteWishedAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "nullable": true,
+                    "description": "When the guest wants the food: ISO 8601 date and time with an offset. Without it (or null) the order is for as soon as possible. Checked against the opening hours, holidays and the lead time of the shipping method, for a later day up to preorderDays of /shopbite/config. A refusal is HTTP 400 CHECKOUT__CART_INVALID with one of these keys in detail and meta.parameters.errors: shopbite-ordering-paused, shopbite-ordering-wish-unreadable, -wish-past, -wish-too-soon, -wish-too-far, -wish-holiday, -wish-closed."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/shopbite/business-hour": {
       "get": {
         "tags": ["ShopBite"],
@@ -381,9 +401,15 @@
               },
               "required": ["id", "fulfillment", "leadTimeMinutes"]
             }
+          },
+          "preorderDays": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 14,
+            "description": "For how many days after today the shop takes orders: 0 = only for today, 1 = today and tomorrow. Another day is wished for with shopbiteWishedAt in the request that places the order (/checkout/order)."
           }
         },
-        "required": ["isCheckoutEnabled", "menuCategoryId", "shippingMethods"]
+        "required": ["isCheckoutEnabled", "menuCategoryId", "shippingMethods", "preorderDays"]
       },
       "BusinessHour": {
         "type": "object",
