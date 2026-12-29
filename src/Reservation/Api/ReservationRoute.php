@@ -106,14 +106,16 @@ final readonly class ReservationRoute
             if (\is_string($query['people'] ?? null) && preg_match('/^\d{1,3}$/D', $query['people']) === 1) {
                 $query['people'] = (int) $query['people'];
             }
-            $fields = new RequestFields($query, ['people', 'startsAt', 'reservationId']);
+            $fields = new RequestFields($query, ['people', 'startsAt', 'reservationId', 'step']);
+            $isSeat = $fields->has('step') && $fields->matching('step', '/^seat$/D', 'must be "seat".') !== '';
 
             return $this->book->freeTables(
                 $salesChannelId,
                 $timeZone,
                 $fields->has('people') ? $fields->int('people', 1, ReservationSettings::MAX_PEOPLE) : null,
                 $fields->has('startsAt') ? $fields->moment('startsAt') : null,
-                $fields->has('reservationId') ? $fields->id('reservationId') : null,
+                $fields->has('reservationId') || $isSeat ? $fields->id('reservationId') : null,
+                $isSeat,
                 $context,
             );
         });

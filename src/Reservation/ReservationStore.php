@@ -186,34 +186,41 @@ final readonly class ReservationStore
     }
 
     /**
-     * The tables that a reservation takes at some moment of [from, to).
+     * Every use of a table that can matter for a visit in [from, to), by start. Which of them do,
+     * says TableUse.
      *
-     * @return list<string>
+     * @return list<TableUse>
      */
-    public function takenTableIds(string $salesChannelId, \DateTimeImmutable $from, \DateTimeImmutable $to, ?string $exceptId): array
+    public function tableUses(string $salesChannelId, \DateTimeImmutable $from, \DateTimeImmutable $to, ?string $exceptId): array
     {
-        /** @var list<string> $ids */
-        $ids = $this->connection->fetchFirstColumn(
-            'SELECT DISTINCT LOWER(HEX(a.table_id))
+        $rows = $this->connection->fetchAllAssociative(
+            'SELECT LOWER(HEX(a.table_id)) AS table_id, LOWER(HEX(r.id)) AS reservation_id, s.technical_name AS state, r.starts_at, r.ends_at, r.freed_at
              FROM shopbite_reservation r
              INNER JOIN state_machine_state s ON s.id = r.state_id
              INNER JOIN shopbite_reservation_table_assignment a ON a.reservation_id = r.id
              WHERE r.sales_channel_id = :channel AND r.id <> :except AND s.technical_name IN (:blocking)
-               AND r.starts_at < :to AND ' . self::TAKEN_UNTIL . ' > :from
-               AND r.starts_at > :earliest',
+               AND r.starts_at > :earliest AND (r.starts_at < :to OR s.technical_name = :seated)
+             ORDER BY r.starts_at, r.id',
             [
                 'channel' => Uuid::fromHexToBytes($salesChannelId),
                 'except' => $exceptId === null ? '' : Uuid::fromHexToBytes($exceptId),
                 'blocking' => ReservationStates::BLOCKING,
-                'from' => self::stored($from),
+                'seated' => ReservationStates::SEATED,
                 'to' => self::stored($to),
                 // No visit is longer: keeps the search to the index range around the moment.
-                'earliest' => self::stored($from->setTimestamp($from->getTimestamp() - 60 * ReservationSettings::MAX_MINUTES - 60)),
+                'earliest' => self::stored($from->setTimestamp($from->getTimestamp() - 60 * ReservationSettings::MAX_MINUTES - 3600 * TableUse::OVERSTAY_HOURS)),
             ],
             self::IDS,
         );
 
-        return $ids;
+        return array_map(static fn (array $row): TableUse => new TableUse(
+            string()->coerce($row['table_id']),
+            string()->coerce($row['reservation_id']),
+            $row['state'] === ReservationStates::SEATED,
+            self::required($row['starts_at']),
+            self::required($row['ends_at']),
+            self::moment($row['freed_at']),
+        ), $rows);
     }
 
     public function insert(string $salesChannelId, string $id, Entry $entry, string $day, \DateTimeImmutable $endsAt, \DateTimeImmutable $now): void
@@ -454,6 +461,11 @@ final readonly class ReservationStore
         );
     }
 
+    public function isScheduled(string $taskName): bool
+    {
+        return $this->connection->fetchOne('SELECT 1 FROM scheduled_task WHERE name = :name', ['name' => $taskName]) !== false;
+    }
+
     public function noteDeletion(string $salesChannelId, \DateTimeImmutable $now): void
     {
         $this->connection->executeStatement(
@@ -461,11 +473,6 @@ final readonly class ReservationStore
             ['channel' => Uuid::fromHexToBytes($salesChannelId), 'now' => self::stored($now)],
         );
     }
-    public function isScheduled(string $taskName): bool
-    {
-        return $this->connection->fetchOne('SELECT 1 FROM scheduled_task WHERE name = :name', ['name' => $taskName]) !== false;
-    }
-
 
     /**
      * @param array<string, mixed> $parameters

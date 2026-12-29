@@ -29,6 +29,8 @@ class ReservationStepsTest extends TestCase
     private const string OTHER_TIME = '2027-01-02T20:00:00+01:00';
     private const string BEFORE = '2027-01-02T18:59:59+01:00';
     private const string DURING = '2027-01-02T19:00:00+01:00';
+    /** The planned end. */
+    private const string AFTER = '2027-01-02T21:00:00+01:00';
 
     /** The revision of the stored reservation. */
     private const int PRESENT = 5;
@@ -97,6 +99,12 @@ class ReservationStepsTest extends TestCase
         self::assertSame(StepDecision::Apply, $this->decide(self::reservation('confirmed'), $request, self::DURING));
         // A wrong tap on "seat" is taken back at any time.
         self::assertSame(StepDecision::Apply, $this->decide(self::reservation('seated'), $request, self::BEFORE));
+    }
+
+    public function testMissedGuestsCannotComeAfterThePlannedEnd(): void
+    {
+        self::assertSame(StepDecision::Over, $this->decide(self::reservation('no_show'), new StepRequest(Step::Seat, self::PRESENT), self::AFTER));
+        self::assertSame(StepDecision::Apply, $this->decide(self::reservation('seated'), self::move(tables: ['b']), self::AFTER));
     }
 
     public function testSeatedGuestsChangeTheTableButNotTheTime(): void
@@ -182,6 +190,9 @@ class ReservationStepsTest extends TestCase
         yield 'freed' => ['freed', self::DURING, []];
         yield 'no-show' => ['no_show', self::DURING, ['seat']];
         yield 'cancelled' => ['cancelled', self::DURING, []];
+        yield 'confirmed, after the planned end' => ['confirmed', self::AFTER, ['cancel', 'seat', 'no-show', 'move']];
+        yield 'seated, after the planned end' => ['seated', self::AFTER, ['no-show', 'free', 'move']];
+        yield 'no-show, after the planned end' => ['no_show', self::AFTER, []];
     }
 
     private function decide(Reservation $reservation, StepRequest $request, string $now = self::DURING): StepDecision
