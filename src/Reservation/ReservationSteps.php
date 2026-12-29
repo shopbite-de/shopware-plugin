@@ -11,10 +11,13 @@ namespace ShopBite\Reservation;
  * | step    | confirmed                    | seated          | seated, freed | no_show                    | cancelled |
  * | ------- | ---------------------------- | --------------- | ------------- | -------------------------- | --------- |
  * | cancel  | cancelled                    | 409             | 409           | 409                        | same      |
- * | seat    | seated                       | same            | same          | seated, if tables are free | 409       |
+ * | seat    | seated, if tables are free   | same            | same          | seated, if tables are free; after the planned end over | 409 |
  * | no-show | no_show, before the start 409 | confirmed again | 409           | same                       | 409       |
  * | free    | 409                          | freed           | same          | 409                        | 409       |
  * | move    | time and tables              | tables, not time | 409          | 409                        | 409       |
+ *
+ * The planned end refuses nothing else: guests who stay longer can still be moved, seated (the tap
+ * was forgotten) or freed.
  *
  * An entry of the staff starts as confirmed. The clock changes no state: a confirmed reservation
  * whose time is over simply ends, and nobody becomes a no-show by itself. Holidays and opening
@@ -36,8 +39,8 @@ namespace ShopBite\Reservation;
  * - Before the start nobody can be missing, but a wrong tap on "seat" can be taken back at any time.
  * - "Seated" is only undone while the table is not freed. After that the visit is over.
  *
- * What takes a table (a move, a seat after a no-show or at other tables) is checked after this, in
- * the same transaction (ReservationBook).
+ * What takes a table (a move, a seat) is checked after this, in the same transaction
+ * (ReservationBook, TableUse). possible() names no step that is refused for state or time here.
  *
  * Guests who ask online add the state `requested`, which blocks its tables until `holdUntil`.
  */
@@ -101,8 +104,8 @@ final readonly class ReservationSteps
         return match ([$request->step, $reservation->state]) {
             [Step::Cancel, ReservationStates::CONFIRMED],
             [Step::Seat, ReservationStates::CONFIRMED],
-            [Step::Seat, ReservationStates::NO_SHOW],
             [Step::Move, ReservationStates::CONFIRMED] => StepDecision::Apply,
+            [Step::Seat, ReservationStates::NO_SHOW] => $reservation->endsAt <= $now ? StepDecision::Over : StepDecision::Apply,
             [Step::NoShow, ReservationStates::CONFIRMED] => $now < $reservation->startsAt ? StepDecision::NotStarted : StepDecision::Apply,
             [Step::NoShow, ReservationStates::SEATED],
             [Step::Free, ReservationStates::SEATED] => $freed ? StepDecision::NotPossible : StepDecision::Apply,

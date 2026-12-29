@@ -20,4 +20,7 @@ enum StepDecision
 
     /** No guest can be missing before the visit begins. */
     case NotStarted;
+
+    /** The planned end has passed. */
+    case Over;
 }

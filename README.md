@@ -290,7 +290,7 @@ Every answer about a reservation has this shape:
 - `freedAt`: when the staff freed the table, only with `seated`.
 - `phone`, `note`: `null` when not given. `tables` can be empty for a past, cancelled or missed reservation whose table was deleted.
 - `stateChangedAt`, `stateChangedBy`: the last change of the state and the name of the user who made it, from Shopware's state machine history; `null` before the first change, and the name also for an integration.
-- `steps`: the steps that are possible now. Show buttons only for these.
+- `steps`: the steps that are possible now by state and time; tables and opening hours are checked with the step itself. Show buttons only for these.
 
 ### The reservations of a day
 
@@ -314,7 +314,7 @@ Every answer about a reservation has this shape:
 
 ### Free tables
 
-`GET /free-tables?people=4&startsAt=2027-01-02T19:00:00%2B01:00` for a new entry. For an entry that is to be moved or seated add `reservationId`: its own tables count as free then, and `people` and `startsAt` may be left out.
+`GET /free-tables?people=4&startsAt=2027-01-02T19:00:00%2B01:00` for a new entry. For an entry that is to be moved add `reservationId`: its own tables count as free then, also when they are switched off, and `people` and `startsAt` may be left out. To seat it add `step=seat` too: guests who sit down take the table from this moment on, so it must be free from now to the planned end (the same goes for moving seated guests, without `step`).
 
 ```json
 {
@@ -323,13 +323,17 @@ Every answer about a reservation has this shape:
   "endsAt": "2027-01-02T21:00:00+01:00",
   "suggestedTableIds": ["1a2b3c4d5e6f4a7b8c9d0e1f2a3b4c5d"],
   "freeTables": [
-    {"id": "1a2b3c4d5e6f4a7b8c9d0e1f2a3b4c5d", "name": "T2", "roomId": "0b1c0e3f6a5b4f0e8f0d1c2b3a495867", "roomName": "Main room", "minPeople": 2, "maxPeople": 4, "fits": true},
-    {"id": "7f0f3c1d2e4b4a5c9d8e7f6a5b4c3d2e", "name": "T1", "roomId": "0b1c0e3f6a5b4f0e8f0d1c2b3a495867", "roomName": "Main room", "minPeople": 1, "maxPeople": 2, "fits": false}
+    {"id": "1a2b3c4d5e6f4a7b8c9d0e1f2a3b4c5d", "name": "T2", "roomId": "0b1c0e3f6a5b4f0e8f0d1c2b3a495867", "roomName": "Main room", "minPeople": 2, "maxPeople": 4, "fits": true, "stillSeated": null},
+    {"id": "7f0f3c1d2e4b4a5c9d8e7f6a5b4c3d2e", "name": "T1", "roomId": "0b1c0e3f6a5b4f0e8f0d1c2b3a495867", "roomName": "Main room", "minPeople": 1, "maxPeople": 2, "fits": false, "stillSeated": "5d1f0c9b8a7e4d6c9b8a7f6e5d4c3b2a"}
   ]
 }
 ```
 
-`suggestedTableIds` is the smallest free table that fits: `people` lies between `minPeople` and `maxPeople`, fewest empty seats, then the order of the restaurant. It is empty when no single table fits. `freeTables` has the fitting ones first, the best at the top, then the others for a group that needs several. The answer reserves nothing. A time that an entry would be refused for is refused here with the same error.
+`suggestedTableIds` is the smallest free table that fits: `people` lies between `minPeople` and `maxPeople`, fewest empty seats, then the order of the restaurant; one with `stillSeated` comes after all others that fit. It is empty when no single table fits. `freeTables` has the fitting ones first, the best at the top, then the others for a group that needs several. The answer reserves nothing.
+
+`stillSeated` is the id of a reservation whose guests are past their planned end and not freed yet, else `null`. It is set when the visit begins less than three hours after that planned end. The table counts as free, because a forgotten `free` must not lose it for the night: show the mark and let the staff look.
+
+A time that an entry would be refused for is refused here with the same error.
 
 ### A new entry
 
@@ -366,22 +370,24 @@ Every answer about a reservation has this shape:
 | Step | Body | |
 | --- | --- | --- |
 | `cancel` | `{"revision": 1}` | |
-| `seat` | `{"revision": 1, "tableIds"?: [...]}` | the guests are here, `tableIds` when they sit elsewhere |
+| `seat` | `{"revision": 1, "tableIds"?: [...]}` | the guests are here, `tableIds` when they sit elsewhere. The tables must be free from now on, so somebody who comes early can meet a 409 |
 | `no-show` | `{"revision": 1}` | from the start of the visit on. On a seated reservation it takes back a wrong tap on `seat` |
 | `free` | `{"revision": 2}` | the guests have left, the table is free from now on |
-| `move` | `{"revision": 1, "startsAt"?: "...", "tableIds"?: [...]}` | at least one of both. Without `tableIds` the tables stay, and it is refused when one is taken at the new time. The length of the visit stays |
+| `move` | `{"revision": 1, "startsAt"?: "...", "tableIds"?: [...]}` | at least one of both. Without `tableIds` the tables stay, and it is refused when one is taken at the new time. Seated guests can change the table at any time, also after the planned end. The length of the visit stays |
 
 | Step | `confirmed` | `seated` | `seated`, freed | `no_show` | `cancelled` |
 | --- | --- | --- | --- | --- | --- |
 | `cancel` | `cancelled` | 409 | 409 | 409 | same |
-| `seat` | `seated` | same | same | `seated`, if the tables are free | 409 |
+| `seat` | `seated`, if the tables are free | same | same | `seated`, if the tables are free; after the planned end 400 `SHOPBITE__RESERVATION_OVER` | 409 |
 | `no-show` | `no_show`, before the start 409 | `confirmed` again | 409 | same | 409 |
 | `free` | 409 | freed | same | 409 | 409 |
 | `move` | time and tables | tables only, a new time is 409 | 409 | 409 | 409 |
 
 A step that has already happened answers 200 with the present reservation and changes nothing, so repeat it after a lost answer with the same body. When the reservation has changed since `revision` in another way, the step is refused with 409 `SHOPBITE__RESERVATION_CHANGED` and `meta.reservation`, the present one: show it and let the staff decide again.
 
-A table is taken from the start of a `confirmed` or `seated` reservation to its planned end or until it is freed. One that starts when another ends is possible.
+A `confirmed` reservation takes its tables from its start to its planned end, a `seated` one from the moment the guests sat down to its planned end or until it is freed. One that starts when another ends is possible. After the planned end nothing is taken any more, also when the guests stay: see `stillSeated`. A wrong tap on `seat` days ahead takes the table until it is taken back with `no-show`.
+
+What a reservation has it keeps: its own tables count as available to it when they are switched off.
 
 ### Errors
 
@@ -392,14 +398,14 @@ A table is taken from the start of a `confirmed` or `seated` reservation to its 
 | 400 | `SHOPBITE__RESERVATION_INVALID` | a field is missing, unknown or not allowed; `meta.field` |
 | 400 | `SHOPBITE__RESERVATION_CLOSED` | the start is outside the opening hours |
 | 400 | `SHOPBITE__RESERVATION_HOLIDAY` | the start is on a holiday |
-| 400 | `SHOPBITE__RESERVATION_OVER` | the visit would be over already |
+| 400 | `SHOPBITE__RESERVATION_OVER` | the visit would be over already; `meta.reservation` with a step |
 | 400 | `SHOPBITE__RESERVATION_TOO_FAR` | the start is more than 366 days ahead |
 | 403 | `SHOPBITE__BRANCH_ACCESS_DENIED` | the sales channel is not one of the user's branches |
 | 403 | `FRAMEWORK__MISSING_PRIVILEGE_ERROR` | the user lacks the privilege (Shopware) |
 | 404 | `SHOPBITE__SALES_CHANNEL_NOT_FOUND` | |
 | 404 | `SHOPBITE__RESERVATION_NOT_FOUND` | unknown, of another sales channel, or past its deletion period |
 | 409 | `SHOPBITE__RESERVATIONS_OFF` | the setting is `off` |
-| 409 | `SHOPBITE__RESERVATION_TABLE_TAKEN` | a named table is taken, switched off or gone; `meta.tableIds` (these), `meta.suggestedTableIds`, `meta.freeTables` |
+| 409 | `SHOPBITE__RESERVATION_TABLE_TAKEN` | a named table is taken, switched off (and not the reservation's own) or gone; `meta.tableIds` (these), `meta.suggestedTableIds`, `meta.freeTables` |
 | 409 | `SHOPBITE__RESERVATION_NO_TABLE` | no single free table fits; `meta.suggestedTableIds` (empty), `meta.freeTables` |
 | 409 | `SHOPBITE__RESERVATION_CHANGED` | changed since the `revision`; `meta.reservation` |
 | 409 | `SHOPBITE__RESERVATION_STEP_NOT_POSSIBLE` | not in this state; `meta.reservation` |

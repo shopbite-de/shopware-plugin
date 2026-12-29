@@ -150,6 +150,19 @@ class ReservationRouteTest extends TestCase
         self::assertSame('no-store, private', $this->call($route)->headers->get('Cache-Control'));
     }
 
+    public function testWhatTakesATableIsReadAndWrittenUnderTheLock(): void
+    {
+        $this->endsAt = '2027-01-02 21:00:00.000';
+        self::assertSame(200, $this->call('step', step: 'seat')->getStatusCode());
+
+        $order = array_map($this->connection->position(...), ['BEGIN', 'FOR UPDATE', 'SELECT LOWER(HEX(a.table_id)) AS table_id', 'INSERT INTO shopbite_reservation_table_assignment', 'UPDATE shopbite_reservation SET revision', 'COMMIT']);
+        self::assertNotContains(null, $order);
+        $sorted = $order;
+        sort($sorted);
+        self::assertSame($sorted, $order);
+        self::assertSame($order[0] + 1, $order[1]);
+    }
+
     public function testEventsComeAfterTheCommitInTheScopeOfTheStateMachine(): void
     {
         $this->stateMachine->method('transition')->willReturnCallback(function (): StateMachineStateCollection {
@@ -231,6 +244,20 @@ class ReservationRouteTest extends TestCase
         yield 'last day there is' => ['2999-12-31', null, [200, null], 1];
         yield 'year 9999' => ['9999-10-31', '9999-12-31', $invalid, 0];
         yield 'year 0001' => ['0001-01-01', null, $invalid, 0];
+    }
+
+    /**
+     * Guests past their planned end: nothing is planned any more, only this moment counts.
+     */
+    public function testSeatedGuestsAreMovedAfterThePlannedEnd(): void
+    {
+        $this->endsAt = '2027-01-02 17:30:00.000';
+        $response = $this->route->step(self::CHANNEL, self::ID, 'move', self::body(['revision' => 3, 'tableIds' => ['0190000000007000800000000000d002']]), $this->context);
+
+        self::assertSame(200, $response->getStatusCode());
+        $uses = $this->connection->position('SELECT LOWER(HEX(a.table_id)) AS table_id');
+        self::assertNotNull($uses);
+        self::assertSame('2027-01-02 18:01:00.000', $this->connection->parameters[$uses]['to']);
     }
 
     private function call(string $route, string $step = 'free'): JsonResponse
