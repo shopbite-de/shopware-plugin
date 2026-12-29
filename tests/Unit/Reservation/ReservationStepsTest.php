@@ -107,6 +107,14 @@ class ReservationStepsTest extends TestCase
         self::assertSame(StepDecision::Apply, $this->decide(self::reservation('seated'), self::move(tables: ['b']), self::AFTER));
     }
 
+    public function testSeatAtOtherTablesIsNoMoveOfSeatedGuests(): void
+    {
+        foreach (['seated', 'freed'] as $column) {
+            self::assertSame(StepDecision::Same, $this->decide(self::reservation($column), new StepRequest(Step::Seat, self::PRESENT, null, ['a'])));
+            self::assertSame(StepDecision::NotPossible, $this->decide(self::reservation($column), new StepRequest(Step::Seat, self::PRESENT, null, ['b'])));
+        }
+    }
+
     public function testSeatedGuestsChangeTheTableButNotTheTime(): void
     {
         self::assertSame(StepDecision::Apply, $this->decide(self::reservation('seated'), self::move(tables: ['b'])));

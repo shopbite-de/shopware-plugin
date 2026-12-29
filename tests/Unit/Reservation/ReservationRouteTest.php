@@ -27,7 +27,6 @@ use Shopware\Core\Framework\Context;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityRepository;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\EntitySearchResult;
-use Shopware\Core\Framework\MessageQueue\ScheduledTask\Registry\TaskRegistry;
 use Shopware\Core\System\StateMachine\Aggregation\StateMachineState\StateMachineStateCollection;
 use Shopware\Core\System\StateMachine\StateMachineRegistry;
 use Symfony\Component\Clock\MockClock;
@@ -52,16 +51,21 @@ class ReservationRouteTest extends TestCase
     private const string OTHER_CHANNEL = '0190000000007000800000000000b002';
     private const string USER = '0190000000007000800000000000a001';
     private const string ID = '0190000000007000800000000000c001';
+    private const string TABLE_1 = '0190000000007000800000000000d001';
+    private const string TABLE_2 = '0190000000007000800000000000d002';
     private const string NOW = '2027-01-02T18:00:00Z';
 
     private string $mode = 'book';
     private ?string $branch = null;
-    private bool $isTaskThere = true;
+    private string $state = ReservationStates::CONFIRMED;
+    private string $startsAt = '2027-01-02 16:00:00.000';
+    private bool $isActive = true;
+    /** @var list<array<string, ?string>> tables taken by others */
+    private array $uses = [];
     private string $endsAt = '2027-01-02 20:00:00.000';
 
     private FakeConnection $connection;
     private StateMachineRegistry&MockObject $stateMachine;
-    private TaskRegistry&MockObject $tasks;
     private DeferredEvents $events;
     private EventDispatcher $dispatcher;
     private Context $context;
@@ -71,13 +75,12 @@ class ReservationRouteTest extends TestCase
     {
         $this->connection = new FakeConnection($this->read(...));
         $this->stateMachine = $this->createMock(StateMachineRegistry::class);
-        $this->tasks = $this->createMock(TaskRegistry::class);
         $this->dispatcher = new EventDispatcher();
         $this->events = new DeferredEvents($this->dispatcher);
         $this->context = new Context(new AdminApiSource(self::USER));
         $calendar = new RestaurantCalendar($this->connection, $this->nothing(new BusinessHourCollection()), $this->nothing(new HolidayCollection()));
         $this->route = new ReservationRoute(
-            new ReservationBook(new ReservationStore($this->connection), $calendar, $this->stateMachine, $this->events, $this->tasks, new MockClock(self::NOW)),
+            new ReservationBook(new ReservationStore($this->connection), $calendar, $this->stateMachine, $this->events, new MockClock(self::NOW)),
             new BranchBinding($this->connection),
         );
     }
@@ -198,25 +201,78 @@ class ReservationRouteTest extends TestCase
         $this->events->release();
     }
 
-    /**
-     * Registering puts off every queued task of the shop (Shopware's TaskRegistry).
-     */
-    #[DataProvider('taskRows')]
-    public function testTasksAreRegisteredOnlyWhenTheDeletionIsMissing(bool $isThere, int $times): void
+    public function testChangingTheSettingAddsOnlyTheOwnTask(): void
     {
-        $this->isTaskThere = $isThere;
-        $this->tasks->expects($this->exactly($times))->method('registerTasks');
-
         self::assertSame(200, $this->call('changeSettings')->getStatusCode());
+
+        $tasks = array_values(array_filter($this->writes(), static fn (string $sql): bool => str_contains($sql, 'scheduled_task')));
+        self::assertCount(1, $tasks);
+        self::assertStringStartsWith('INSERT INTO scheduled_task ', $tasks[0]);
+        self::assertGreaterThan($this->connection->position('COMMIT'), $this->connection->position('INSERT INTO scheduled_task'));
+    }
+
+    public function testATakenTableIsRefused(): void
+    {
+        $this->uses = [self::use(self::TABLE_1, 'confirmed', '2027-01-02 19:00:00.000', '2027-01-02 21:00:00.000')];
+        $this->stateMachine->expects($this->never())->method('transition');
+        $response = $this->call('step', step: 'seat');
+
+        self::assertSame([409, 'SHOPBITE__RESERVATION_TABLE_TAKEN'], self::seen($response));
+        $meta = self::json($response)['errors'][0]['meta'];
+        self::assertSame([[self::TABLE_1], [self::TABLE_2]], [$meta['tableIds'], $meta['suggestedTableIds']]);
+        self::assertSame([], $this->writes());
+    }
+
+    public function testSeatedGuestsMoveOnlyToATableThatIsFreeNow(): void
+    {
+        // Seated an hour early. The other table is free from 18:30 on, half an hour before their start.
+        $this->state = ReservationStates::SEATED;
+        $this->startsAt = '2027-01-02 19:00:00.000';
+        $this->uses = [self::use(self::TABLE_2, 'confirmed', '2027-01-02 17:00:00.000', '2027-01-02 18:30:00.000')];
+
+        self::assertSame([409, 'SHOPBITE__RESERVATION_TABLE_TAKEN'], self::seen($this->moveTo(self::TABLE_2)));
+    }
+
+    public function testAReservationKeepsItsTableThatIsSwitchedOff(): void
+    {
+        $this->isActive = false;
+
+        self::assertSame(200, $this->call('step', step: 'seat')->getStatusCode());
+        self::assertSame([self::TABLE_1], array_column(self::json($this->call('freeTables'))['freeTables'], 'id'));
+        self::assertSame([409, 'SHOPBITE__RESERVATION_TABLE_TAKEN'], self::seen($this->moveTo(self::TABLE_2)));
+    }
+
+    #[DataProvider('reads')]
+    public function testReadsKnowTheDeletionPeriodOfTheRestaurant(string $route): void
+    {
+        self::assertSame(200, $this->call($route)->getStatusCode());
+
+        $since = [];
+        foreach ($this->connection->statements as $index => $sql) {
+            if (str_starts_with($sql, 'SELECT r.*')) {
+                $since[] = $this->connection->parameters[$index]['keptSince'];
+            }
+        }
+        // 10 days, not the default of 30.
+        self::assertSame(['2026-12-23 18:00:00.000'], array_values(array_unique($since)));
     }
 
     /**
-     * @return iterable<string, array{bool, int}>
+     * @return iterable<string, array{string}>
      */
-    public static function taskRows(): iterable
+    public static function reads(): iterable
     {
-        yield 'there' => [true, 0];
-        yield 'missing' => [false, 1];
+        yield 'days' => ['days'];
+        yield 'free tables' => ['freeTables'];
+        yield 'step' => ['cancel'];
+    }
+
+    public function testMoveToATimeThatIsOverNamesTheReservation(): void
+    {
+        $response = $this->route->step(self::CHANNEL, self::ID, 'move', self::body(['revision' => 3, 'startsAt' => '2027-01-02T10:00:00Z']), $this->context);
+
+        self::assertSame([400, 'SHOPBITE__RESERVATION_OVER'], self::seen($response));
+        self::assertSame(self::ID, self::json($response)['errors'][0]['meta']['reservation']['id'] ?? null);
     }
 
     /**
@@ -251,13 +307,26 @@ class ReservationRouteTest extends TestCase
      */
     public function testSeatedGuestsAreMovedAfterThePlannedEnd(): void
     {
+        $this->state = ReservationStates::SEATED;
         $this->endsAt = '2027-01-02 17:30:00.000';
-        $response = $this->route->step(self::CHANNEL, self::ID, 'move', self::body(['revision' => 3, 'tableIds' => ['0190000000007000800000000000d002']]), $this->context);
 
-        self::assertSame(200, $response->getStatusCode());
+        self::assertSame(200, $this->moveTo(self::TABLE_2)->getStatusCode());
         $uses = $this->connection->position('SELECT LOWER(HEX(a.table_id)) AS table_id');
         self::assertNotNull($uses);
         self::assertSame('2027-01-02 18:01:00.000', $this->connection->parameters[$uses]['to']);
+    }
+
+    private function moveTo(string $tableId): JsonResponse
+    {
+        return $this->route->step(self::CHANNEL, self::ID, 'move', self::body(['revision' => 3, 'tableIds' => [$tableId]]), $this->context);
+    }
+
+    /**
+     * @return array<string, ?string>
+     */
+    private static function use(string $tableId, string $state, string $startsAt, string $endsAt): array
+    {
+        return ['table_id' => $tableId, 'reservation_id' => '0190000000007000800000000000c009', 'state' => $state, 'starts_at' => $startsAt, 'ends_at' => $endsAt, 'freed_at' => null];
     }
 
     private function call(string $route, string $step = 'free'): JsonResponse
@@ -266,24 +335,24 @@ class ReservationRouteTest extends TestCase
             'settings' => $this->route->settings(self::CHANNEL, $this->context),
             'changeSettings' => $this->route->changeSettings(self::CHANNEL, self::body(['reservations' => 'book']), $this->context),
             'tables' => $this->route->tables(self::CHANNEL, $this->context),
-            'replaceTables' => $this->route->replaceTables(self::CHANNEL, self::body(['revision' => 0, 'rooms' => []]), $this->context),
+            'replaceTables' => $this->route->replaceTables(self::CHANNEL, self::body(['revision' => 1, 'rooms' => [['id' => self::ID, 'name' => 'Room', 'active' => true, 'tables' => []]]]), $this->context),
             'days' => $this->route->days(self::CHANNEL, new Request(['day' => '2027-01-02']), $this->context),
             'freeTables' => $this->route->freeTables(self::CHANNEL, new Request(['reservationId' => self::ID]), $this->context),
             'enter' => $this->route->enter(self::CHANNEL, self::body(['attemptId' => 'attempt-1', 'people' => 2, 'startsAt' => '2027-01-02T20:00:00Z', 'name' => 'Anna Muster']), $this->context),
+            'cancel' => $this->call('step', 'cancel'),
             'step' => $this->route->step(self::CHANNEL, self::ID, $step, self::body(['revision' => 3]), $this->context),
             default => self::fail('No such route.'),
         };
     }
 
     /**
-     * One restaurant with two tables and one reservation: seated, or confirmed when it ends at 21:00 or 20:00.
+     * One restaurant with two tables and one reservation at the first.
      *
      * @param array<array-key, mixed> $parameters
      */
     private function read(string $sql, array $parameters): mixed
     {
-        $table = static fn (string $id): array => ['id' => $id, 'name' => 'T', 'room_id' => 'r', 'room_name' => 'R', 'min_people' => '1', 'max_people' => '4', 'active' => '1'];
-        $isOver = $this->endsAt < '2027-01-02 18:00:00.000';
+        $table = fn (string $id): array => ['id' => $id, 'name' => 'T', 'room_id' => 'r', 'room_name' => 'R', 'min_people' => '1', 'max_people' => '4', 'active' => $this->isActive ? '1' : '0'];
 
         return match (true) {
             str_contains($sql, 'SELECT custom_fields') => json_encode(['shopbite_sales_channel_ids' => $this->branch === null ? [] : [$this->branch]], \JSON_THROW_ON_ERROR),
@@ -291,19 +360,19 @@ class ReservationRouteTest extends TestCase
             str_contains($sql, 'SELECT * FROM shopbite_reservation_settings') => [
                 'mode' => $this->mode,
                 'durations' => '[{"upToPeople":null,"minutes":120}]',
-                'delete_after_days' => '30',
+                'delete_after_days' => '10',
                 'tables_revision' => '1',
                 'last_deletion_at' => null,
                 'created_at' => '2027-01-01 00:00:00.000',
             ],
-            str_contains($sql, 'FROM scheduled_task') => $this->isTaskThere ? '1' : null,
+            str_contains($sql, 'AS table_id') => $this->uses,
             str_contains($sql, 'SELECT r.*') => [[
                 'id' => hex2bin(self::ID),
                 'revision' => '3',
                 'last_step' => null,
-                'state' => $isOver ? ReservationStates::SEATED : ReservationStates::CONFIRMED,
+                'state' => $this->state,
                 'day' => '2027-01-02',
-                'starts_at' => '2027-01-02 16:00:00.000',
+                'starts_at' => $this->startsAt,
                 'ends_at' => $this->endsAt,
                 'freed_at' => null,
                 'people' => '2',
@@ -312,8 +381,8 @@ class ReservationRouteTest extends TestCase
                 'note' => null,
                 'created_at' => '2027-01-01 00:00:00.000',
             ]],
-            str_contains($sql, 'SELECT a.reservation_id') => [['reservation_id' => hex2bin(self::ID), ...$table('0190000000007000800000000000d001')]],
-            str_contains($sql, 'AS room_name') => [$table('0190000000007000800000000000d001'), $table('0190000000007000800000000000d002')],
+            str_contains($sql, 'SELECT a.reservation_id') => [['reservation_id' => hex2bin(self::ID), ...$table(self::TABLE_1)]],
+            str_contains($sql, 'AS room_name') => [$table(self::TABLE_1), $table(self::TABLE_2)],
             default => null,
         };
     }

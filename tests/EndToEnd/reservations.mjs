@@ -193,6 +193,7 @@ equal('free: the table can be taken at once', (await enter(minutesAgo(10), { tab
 let moved = (await enter(at(LIMITED, '18:00'), { tableIds: [T1] })).json
 equal('no-show before the start', seen(await step(moved, 'no-show')), [409, 'SHOPBITE__RESERVATION_NOT_STARTED'])
 equal('move onto a taken table', seen(await step(moved, 'move', { startsAt: at(FREE, '19:30') })), [409, 'SHOPBITE__RESERVATION_TABLE_TAKEN'])
+equal('move to a time that is over', (({ status, code, meta }) => [status, code, meta.reservation?.id])(await step(moved, 'move', { startsAt: minutesAgo(600) })), [400, 'SHOPBITE__RESERVATION_OVER', moved.id])
 equal('move to a holiday', seen(await step(moved, 'move', { startsAt: at(HOLIDAY, '19:30') })), [400, 'SHOPBITE__RESERVATION_HOLIDAY'])
 moved = await twice('move to another time', moved, 'move', 'confirmed', { startsAt: at(FREE, '10:00') })
 equal('move: day, end and table follow', [moved.day, moved.endsAt, moved.tables[0].id], [FREE, at(FREE, '11:30'), T1])
@@ -382,9 +383,18 @@ check('held book: a change of the settings waits five seconds at most', held.sta
 await meanwhile
 
 // ---- the tasks of the shop
-sql("UPDATE scheduled_task SET status = 'queued', next_execution_time = '2020-01-01' WHERE name = 'log_entry.cleanup'")
+const cleanup = () => sql("SELECT status, YEAR(next_execution_time) FROM scheduled_task WHERE name = 'log_entry.cleanup'")
+const ownTask = () => sql("SELECT scheduled_task_class, run_interval, default_run_interval, status, last_execution_time, next_execution_time <= UTC_TIMESTAMP(3) FROM scheduled_task WHERE name = 'shopbite.reservation.delete_old'")
+sql("UPDATE scheduled_task SET status = 'queued', next_execution_time = '2020-01-01' WHERE name = 'log_entry.cleanup'; DELETE FROM scheduled_task WHERE name = 'shopbite.reservation.delete_old'")
 await manager('PATCH', `${base}/settings`, { reservations: 'book' })
-equal("settings: other tasks of the shop stay as they are", sql("SELECT status, YEAR(next_execution_time) FROM scheduled_task WHERE name = 'log_entry.cleanup'"), 'queued\t2020')
+equal('settings: the missing task is added', ownTask(), 'ShopBite\\\\Reservation\\\\Deletion\\\\DeleteOldReservationsTask\t86400\t86400\tscheduled\tNULL\t1')
+equal('settings: another task that is queued stays as it is', cleanup(), 'queued\t2020')
+sql("UPDATE scheduled_task SET status = 'queued' WHERE name = 'shopbite.reservation.delete_old'")
+await Promise.all([1, 2, 3].map(() => manager('PATCH', `${base}/settings`, { reservations: 'book' })))
+equal('settings: a task that is there stays as it is', sql("SELECT status FROM scheduled_task WHERE name = 'shopbite.reservation.delete_old'"), 'queued')
+console_('scheduled-task:register')
+equal("settings: Shopware's own registration takes it as its own", ownTask().split('\t')[3], 'scheduled')
+console_('scheduled-task:run-single shopbite.reservation.delete_old')
 
 console.log(failed === 0 ? '\nall ok' : `\n${failed} failed`)
 console.log(`Guest data of this run, for a look into the logs: "${GUEST}" "${PHONE}"`)

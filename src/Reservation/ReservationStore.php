@@ -15,6 +15,8 @@ use function Psl\Type\nullable;
 use function Psl\Type\string;
 
 use Shopware\Core\Defaults;
+use Shopware\Core\Framework\MessageQueue\ScheduledTask\ScheduledTask;
+use Shopware\Core\Framework\MessageQueue\ScheduledTask\ScheduledTaskDefinition;
 use Shopware\Core\Framework\Uuid\Uuid;
 
 /**
@@ -461,9 +463,26 @@ final readonly class ReservationStore
         );
     }
 
-    public function isScheduled(string $taskName): bool
+    /**
+     * Adds the row of a scheduled task as Shopware's TaskRegistry does. One that is there stays.
+     *
+     * @param class-string<ScheduledTask> $task
+     */
+    public function schedule(string $task, \DateTimeImmutable $now): void
     {
-        return $this->connection->fetchOne('SELECT 1 FROM scheduled_task WHERE name = :name', ['name' => $taskName]) !== false;
+        $this->connection->executeStatement(
+            'INSERT INTO scheduled_task (id, name, scheduled_task_class, run_interval, default_run_interval, status, next_execution_time, created_at)
+             VALUES (:id, :name, :class, :interval, :interval, :status, :now, :now)
+             ON DUPLICATE KEY UPDATE id = id',
+            [
+                'id' => Uuid::randomBytes(),
+                'name' => $task::getTaskName(),
+                'class' => $task,
+                'interval' => $task::getDefaultInterval(),
+                'status' => ScheduledTaskDefinition::STATUS_SCHEDULED,
+                'now' => self::stored($now),
+            ],
+        );
     }
 
     public function noteDeletion(string $salesChannelId, \DateTimeImmutable $now): void

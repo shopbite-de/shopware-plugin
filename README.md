@@ -333,7 +333,7 @@ Every answer about a reservation has this shape:
 
 `stillSeated` is the id of a reservation whose guests are past their planned end and not freed yet, else `null`. It is set when the visit begins less than three hours after that planned end. The table counts as free, because a forgotten `free` must not lose it for the night: show the mark and let the staff look.
 
-A time that an entry would be refused for is refused here with the same error.
+A time that an entry would be refused for is refused here with the same error. With `reservationId` and the time the reservation has, a `confirmed` or `seated` one is answered with 200 also after its planned end: what counts then is which tables are free at this moment.
 
 ### A new entry
 
@@ -378,7 +378,7 @@ A time that an entry would be refused for is refused here with the same error.
 | Step | `confirmed` | `seated` | `seated`, freed | `no_show` | `cancelled` |
 | --- | --- | --- | --- | --- | --- |
 | `cancel` | `cancelled` | 409 | 409 | 409 | same |
-| `seat` | `seated`, if the tables are free | same | same | `seated`, if the tables are free; after the planned end 400 `SHOPBITE__RESERVATION_OVER` | 409 |
+| `seat` | `seated`, if the tables are free | same at the same tables or without `tableIds`, else 409 (use `move`) | same at the same tables or without `tableIds`, else 409 | `seated`, if the tables are free; after the planned end 400 `SHOPBITE__RESERVATION_OVER` | 409 |
 | `no-show` | `no_show`, before the start 409 | `confirmed` again | 409 | same | 409 |
 | `free` | 409 | freed | same | 409 | 409 |
 | `move` | time and tables | tables only, a new time is 409 | 409 | 409 | 409 |

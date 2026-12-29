@@ -125,7 +125,6 @@
             <argument type="service" id="ShopBite\Reservation\RestaurantCalendar"/>
             <argument type="service" id="shopbite.reservation.state_machine"/>
             <argument type="service" id="ShopBite\Reservation\DeferredEvents"/>
-            <argument type="service" id="Shopware\Core\Framework\MessageQueue\ScheduledTask\Registry\TaskRegistry"/>
         </service>
         <service id="ShopBite\Reservation\Api\ReservationRoute" public="true">
             <argument type="service" id="ShopBite\Reservation\ReservationBook"/>

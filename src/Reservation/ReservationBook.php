@@ -8,7 +8,6 @@ use Psr\Clock\ClockInterface;
 use ShopBite\BusinessHour\OpeningHours;
 use ShopBite\Reservation\Deletion\DeleteOldReservationsTask;
 use Shopware\Core\Framework\Context;
-use Shopware\Core\Framework\MessageQueue\ScheduledTask\Registry\TaskRegistry;
 use Shopware\Core\Framework\Uuid\Uuid;
 use Shopware\Core\System\StateMachine\StateMachineRegistry;
 use Shopware\Core\System\StateMachine\Transition;
@@ -32,7 +31,6 @@ final readonly class ReservationBook
         private RestaurantCalendar $calendar,
         private StateMachineRegistry $stateMachine,
         private DeferredEvents $events,
-        private TaskRegistry $scheduledTasks,
         private ClockInterface $clock = new NativeClock(),
     ) {
     }
@@ -67,10 +65,10 @@ final readonly class ReservationBook
             $this->store->writeSettings($salesChannelId, $settings->with($body), $now);
         }, $now);
         // An update of the plugin that runs with the old container does not register new tasks. Then
-        // nothing would ever delete the guest data that is entered from now on. Only when it is
-        // missing: Shopware puts off every queued task of the shop when it registers them.
-        if (\array_key_exists('reservations', $body) && !$this->store->isScheduled(DeleteOldReservationsTask::getTaskName())) {
-            $this->scheduledTasks->registerTasks();
+        // nothing would ever delete the guest data that is entered from now on. Not with
+        // Shopware's TaskRegistry: it puts off every queued task of the shop.
+        if (\array_key_exists('reservations', $body)) {
+            $this->store->schedule(DeleteOldReservationsTask::class, $now);
         }
 
         return $this->settings($salesChannelId, $timeZone);
@@ -243,7 +241,12 @@ final readonly class ReservationBook
                 if ($refusal !== '') {
                     throw new ReservationRefused($refusal, ['reservation' => $present]);
                 }
-                $this->apply($salesChannelId, $timeZone, $reservation, $request, $hours, $now, $context);
+
+                try {
+                    $this->apply($salesChannelId, $timeZone, $reservation, $request, $hours, $now, $context);
+                } catch (ReservationRefused $refused) {
+                    throw $refused->errorCode === ReservationRefused::OVER ? new ReservationRefused(ReservationRefused::OVER, ['reservation' => $present]) : $refused;
+                }
 
                 return $this->existing($salesChannelId, $id, $settings, $now)->toArray($timeZone, $now);
             });

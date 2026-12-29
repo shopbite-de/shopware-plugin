@@ -12,12 +12,14 @@ use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\UsesClass;
 use PHPUnit\Framework\TestCase;
+use ShopBite\Reservation\Deletion\DeleteOldReservationsTask;
 use ShopBite\Reservation\ReservationRefused;
 use ShopBite\Reservation\ReservationSettings;
 use ShopBite\Reservation\ReservationStore;
 
 #[CoversClass(ReservationStore::class)]
 #[UsesClass(ReservationRefused::class)]
+#[UsesClass(DeleteOldReservationsTask::class)]
 #[UsesClass(ReservationSettings::class)]
 class ReservationStoreTest extends TestCase
 {
@@ -106,6 +108,36 @@ class ReservationStoreTest extends TestCase
             self::assertStringContainsString('AND LEAST(r.ends_at, COALESCE(r.cancelled_at, r.ends_at)) >= :keptSince', $connection->statements[0]);
             self::assertSame('2027-01-02 11:00:00.000', $connection->parameters[0]['keptSince']);
         }
+    }
+
+    public function testConfirmedAndSeatedReservationsTakeTables(): void
+    {
+        $connection = new FakeConnection(static fn (): null => null);
+        $from = new \DateTimeImmutable('2027-01-02T19:00:00Z');
+        new ReservationStore($connection)->tableUses(self::CHANNEL, $from, $from->modify('+2 hours'), null);
+
+        self::assertStringContainsString('s.technical_name IN (:blocking)', $connection->statements[0]);
+        // Seated early: planned for after the visit, but there now.
+        self::assertStringContainsString('(r.starts_at < :to OR s.technical_name = :seated)', $connection->statements[0]);
+        self::assertSame(['confirmed', 'seated'], $connection->parameters[0]['blocking']);
+        self::assertSame('seated', $connection->parameters[0]['seated']);
+    }
+
+    public function testATaskIsAddedAsShopwareDoesItAndNeverChanged(): void
+    {
+        $connection = new FakeConnection(static fn (): null => null);
+        new ReservationStore($connection)->schedule(DeleteOldReservationsTask::class, new \DateTimeImmutable('2027-01-02T19:00:00Z'));
+
+        self::assertCount(1, $connection->statements);
+        self::assertStringStartsWith('INSERT INTO scheduled_task (id, name, scheduled_task_class, run_interval, default_run_interval, status, next_execution_time, created_at)', $connection->statements[0]);
+        self::assertStringEndsWith('ON DUPLICATE KEY UPDATE id = id', $connection->statements[0]);
+        self::assertSame([
+            'name' => 'shopbite.reservation.delete_old',
+            'class' => DeleteOldReservationsTask::class,
+            'interval' => 86400,
+            'status' => 'scheduled',
+            'now' => '2027-01-02 19:00:00.000',
+        ], \array_slice($connection->parameters[0], 1));
     }
 
     public function testDeletionTakesTheStateHistoryAlong(): void
