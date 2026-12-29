@@ -11,7 +11,7 @@ namespace ShopBite\Reservation;
  * | step    | confirmed                    | seated          | seated, freed | no_show                    | cancelled |
  * | ------- | ---------------------------- | --------------- | ------------- | -------------------------- | --------- |
  * | cancel  | cancelled                    | 409             | 409           | 409                        | same      |
- * | seat    | seated, if tables are free   | same            | same          | seated, if tables are free; after the planned end over | 409 |
+ * | seat    | seated, if tables are free   | same, at other tables 409 (that is a move) | same, at other tables 409 | seated, if tables are free; after the planned end over | 409 |
  * | no-show | no_show, before the start 409 | confirmed again | 409           | same                       | 409       |
  * | free    | 409                          | freed           | same          | 409                        | 409       |
  * | move    | time and tables              | tables, not time | 409          | 409                        | 409       |
