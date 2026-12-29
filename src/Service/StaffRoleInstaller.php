@@ -14,8 +14,9 @@ use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
  * (https://github.com/shopbite-de/backoffice). The backoffice logs in with the person's own
  * Shopware user, so these roles decide what that person may do.
  *
- * - Management: the whole menu (dishes, prices, variants, extras, sections, SEO), opening hours, orders.
- * - Personal: today's orders, done/cancel, pausing online orders and the delivery time.
+ * - Management: the whole menu (dishes, prices, variants, extras, sections, SEO), opening hours, orders,
+ *   table reservations with rooms, tables and their settings.
+ * - Personal: today's orders, done/cancel, pausing online orders, the delivery time, table reservations.
  *
  * Fixed ids, so users created with shopbite:staff:create keep their role across updates.
  */
@@ -32,7 +33,10 @@ final readonly class StaffRoleInstaller
     /**
      * Everything the backoffice requests for the menu, opening hours, orders and settings.
      * Every association or filter path of a search needs <entity>:read (AclCriteriaValidator).
-     * Ordering and delivery time go through the plugin's settings route (shopbite_settings:*).
+     * Ordering and delivery time go through the plugin's settings route (shopbite_settings:*), table
+     * reservations through theirs (shopbite_reservation_desk:*, shopbite_reservation_setup:*). Never
+     * add shopbite_reservation:*, the entity: with it Shopware's state machine route would seat
+     * guests past the check of the free table.
      */
     public const array MANAGEMENT_PRIVILEGES = [
         'category:create',
@@ -99,6 +103,9 @@ final readonly class StaffRoleInstaller
         'shopbite_holiday:create',
         'shopbite_holiday:delete',
         'shopbite_holiday:read',
+        'shopbite_reservation_desk:read',
+        'shopbite_reservation_desk:update',
+        'shopbite_reservation_setup:update',
         'shopbite_settings:read',
         'shopbite_settings:update',
         'state_machine:read',
@@ -112,7 +119,8 @@ final readonly class StaffRoleInstaller
 
     /**
      * Today's orders with deliveries and line items, the order state transitions, and the
-     * ordering settings per sales channel (plugin settings route, no system_config). The opening
+     * ordering settings per sales channel (plugin settings route, no system_config), and the book
+     * of table reservations. The opening
      * hours are read only: the backoffice computes the end of a pause "until tonight" from them.
      */
     public const array PERSONAL_PRIVILEGES = [
@@ -127,6 +135,8 @@ final readonly class StaffRoleInstaller
         'sales_channel:read',
         'shipping_method:read',
         'shopbite_business_hour:read',
+        'shopbite_reservation_desk:read',
+        'shopbite_reservation_desk:update',
         'shopbite_settings:read',
         'shopbite_settings:update',
         'state_machine:read',
@@ -190,12 +200,12 @@ final readonly class StaffRoleInstaller
         return [
             self::MANAGEMENT_ROLE_ID => [
                 'name' => self::MANAGEMENT_ROLE_NAME,
-                'description' => 'ShopBite backoffice: menu, prices, opening hours and orders of all branches. Managed by the ShopBite plugin.',
+                'description' => 'ShopBite backoffice: menu, prices, opening hours, orders and table reservations of all branches. Managed by the ShopBite plugin.',
                 'privileges' => self::MANAGEMENT_PRIVILEGES,
             ],
             self::PERSONAL_ROLE_ID => [
                 'name' => self::PERSONAL_ROLE_NAME,
-                'description' => 'ShopBite backoffice: today\'s orders, pausing online orders and the delivery time of the own branch. Managed by the ShopBite plugin.',
+                'description' => 'ShopBite backoffice: today\'s orders, pausing online orders, the delivery time and the table reservations of the own branch. Managed by the ShopBite plugin.',
                 'privileges' => self::PERSONAL_PRIVILEGES,
             ],
         ];

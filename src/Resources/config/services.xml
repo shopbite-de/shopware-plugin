@@ -101,6 +101,50 @@
             <tag name="controller.service_arguments"/>
         </service>
 
+        <!-- Table reservations: the book the staff keeps in the backoffice -->
+        <service id="ShopBite\Reservation\ReservationStore">
+            <argument type="service" id="Doctrine\DBAL\Connection"/>
+        </service>
+        <service id="ShopBite\Reservation\RestaurantCalendar">
+            <argument type="service" id="Doctrine\DBAL\Connection"/>
+            <argument type="service" id="shopbite_business_hour.repository"/>
+            <argument type="service" id="shopbite_holiday.repository"/>
+        </service>
+        <service id="ShopBite\Reservation\DeferredEvents">
+            <argument type="service" id="event_dispatcher"/>
+        </service>
+        <!-- Shopware's state machine with its events held back until the commit. Only the one
+             argument is named, because the others differ between Shopware releases. -->
+        <service id="shopbite.reservation.state_machine" class="Shopware\Core\System\StateMachine\StateMachineRegistry"
+                 parent="Shopware\Core\System\StateMachine\StateMachineRegistry">
+            <argument key="$eventDispatcher" type="service" id="ShopBite\Reservation\DeferredEvents"/>
+            <tag name="kernel.reset" method="reset"/>
+        </service>
+        <service id="ShopBite\Reservation\ReservationBook">
+            <argument type="service" id="ShopBite\Reservation\ReservationStore"/>
+            <argument type="service" id="ShopBite\Reservation\RestaurantCalendar"/>
+            <argument type="service" id="shopbite.reservation.state_machine"/>
+            <argument type="service" id="ShopBite\Reservation\DeferredEvents"/>
+            <argument type="service" id="Shopware\Core\Framework\MessageQueue\ScheduledTask\Registry\TaskRegistry"/>
+        </service>
+        <service id="ShopBite\Reservation\Api\ReservationRoute" public="true">
+            <argument type="service" id="ShopBite\Reservation\ReservationBook"/>
+            <argument type="service" id="ShopBite\Staff\BranchBinding"/>
+            <tag name="controller.service_arguments"/>
+        </service>
+        <service id="ShopBite\Reservation\Deletion\DeleteOldReservationsTask">
+            <tag name="shopware.scheduled.task"/>
+        </service>
+        <service id="ShopBite\Reservation\Deletion\ReservationDeletion">
+            <argument type="service" id="ShopBite\Reservation\ReservationStore"/>
+        </service>
+        <service id="ShopBite\Reservation\Deletion\DeleteOldReservationsHandler">
+            <argument type="service" id="scheduled_task.repository"/>
+            <argument type="service" id="logger"/>
+            <argument type="service" id="ShopBite\Reservation\Deletion\ReservationDeletion"/>
+            <tag name="messenger.message_handler"/>
+        </service>
+
         <!-- Branch binding of backoffice users: settings and order reads per sales channel -->
         <service id="ShopBite\Staff\BranchBinding">
             <argument type="service" id="Doctrine\DBAL\Connection"/>
@@ -276,6 +320,10 @@
         </service>
 
         <service id="ShopBite\MultiChannelGroup\SalesChannel\MultiChannelGroupSalesChannelDefinition">
+            <tag name="shopware.entity.definition"/>
+        </service>
+
+        <service id="ShopBite\Reservation\ReservationDefinition">
             <tag name="shopware.entity.definition"/>
         </service>
 

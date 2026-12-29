@@ -1,0 +1,199 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ShopBite\Reservation\Api;
+
+use ShopBite\Reservation\Entry;
+use ShopBite\Reservation\RequestFields;
+use ShopBite\Reservation\ReservationBook;
+use ShopBite\Reservation\ReservationRefused;
+use ShopBite\Reservation\ReservationSettings;
+use ShopBite\Reservation\RoomPlan;
+use ShopBite\Reservation\Step;
+use ShopBite\Reservation\StepRequest;
+use ShopBite\Staff\BranchBinding;
+use Shopware\Core\Framework\Context;
+use Shopware\Core\PlatformRequest;
+use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\Routing\Attribute\Route;
+
+/**
+ * Admin API for the backoffice: the table reservations of one sales channel. Contract: README,
+ * "Table reservations".
+ *
+ * The privileges are the plugin's own and named differently from the entity shopbite_reservation:
+ * a role with a privilege on the entity could change states past the check of the free table. Users
+ * bound to branches (BranchBinding) reach only these sales channels.
+ *
+ * @psalm-api Registered through routes.xml
+ */
+#[Route(
+    path: '/api/_action/shopbite/reservations/{salesChannelId}',
+    name: 'api.action.shopbite.reservations.',
+    requirements: ['salesChannelId' => '[0-9a-f]{32}', 'id' => '[0-9a-f]{32}'],
+    defaults: [PlatformRequest::ATTRIBUTE_ROUTE_SCOPE => ['api']],
+)]
+final readonly class ReservationRoute
+{
+    public const string READ_PRIVILEGE = 'shopbite_reservation_desk:read';
+
+    public const string UPDATE_PRIVILEGE = 'shopbite_reservation_desk:update';
+
+    public const string SETUP_PRIVILEGE = 'shopbite_reservation_setup:update';
+
+    /** With both ends. Enough to list what a long holiday affects. */
+    private const int MAX_DAYS = 62;
+
+    public function __construct(private ReservationBook $book, private BranchBinding $branchBinding)
+    {
+    }
+
+    /** @psalm-suppress PossiblyUnusedMethod */
+    #[Route(path: '/settings', name: 'settings.read', defaults: ['_acl' => [self::READ_PRIVILEGE]], methods: ['GET'])]
+    public function settings(string $salesChannelId, Context $context): JsonResponse
+    {
+        return $this->answer($salesChannelId, $context, fn (\DateTimeZone $timeZone): array => $this->book->settings($salesChannelId, $timeZone));
+    }
+
+    /** @psalm-suppress PossiblyUnusedMethod */
+    #[Route(path: '/settings', name: 'settings.update', defaults: ['_acl' => [self::SETUP_PRIVILEGE]], methods: ['PATCH'])]
+    public function changeSettings(string $salesChannelId, Request $request, Context $context): JsonResponse
+    {
+        return $this->answer($salesChannelId, $context, fn (\DateTimeZone $timeZone): array => $this->book->changeSettings($salesChannelId, $timeZone, $request->request->all()));
+    }
+
+    /** @psalm-suppress PossiblyUnusedMethod */
+    #[Route(path: '/tables', name: 'tables.read', defaults: ['_acl' => [self::READ_PRIVILEGE]], methods: ['GET'])]
+    public function tables(string $salesChannelId, Context $context): JsonResponse
+    {
+        return $this->answer($salesChannelId, $context, fn (): array => $this->book->tables($salesChannelId));
+    }
+
+    /** @psalm-suppress PossiblyUnusedMethod */
+    #[Route(path: '/tables', name: 'tables.replace', defaults: ['_acl' => [self::SETUP_PRIVILEGE]], methods: ['PUT'])]
+    public function replaceTables(string $salesChannelId, Request $request, Context $context): JsonResponse
+    {
+        return $this->answer($salesChannelId, $context, fn (): array => $this->book->replaceTables($salesChannelId, RoomPlan::fromBody($request->request->all())));
+    }
+
+    /** @psalm-suppress PossiblyUnusedMethod */
+    #[Route(path: '', name: 'days', defaults: ['_acl' => [self::READ_PRIVILEGE]], methods: ['GET'])]
+    public function days(string $salesChannelId, Request $request, Context $context): JsonResponse
+    {
+        return $this->answer($salesChannelId, $context, function (\DateTimeZone $timeZone) use ($salesChannelId, $request, $context): array {
+            $fields = new RequestFields($request->query->all(), ['day', 'until']);
+            $day = self::day($fields, 'day');
+            $until = $fields->has('until') ? self::day($fields, 'until') : $day;
+            $last = new \DateTimeImmutable($day)->modify('+' . (self::MAX_DAYS - 1) . ' days')->format('Y-m-d');
+            if ($until < $day || $until > $last) {
+                throw $fields->invalid('until', \sprintf('must not be before day, and at most %d days in all.', self::MAX_DAYS));
+            }
+
+            return $this->book->days($salesChannelId, $timeZone, $day, $until, $context);
+        });
+    }
+
+    /** @psalm-suppress PossiblyUnusedMethod */
+    #[Route(path: '/free-tables', name: 'free_tables', defaults: ['_acl' => [self::READ_PRIVILEGE]], methods: ['GET'])]
+    public function freeTables(string $salesChannelId, Request $request, Context $context): JsonResponse
+    {
+        return $this->answer($salesChannelId, $context, function (\DateTimeZone $timeZone) use ($salesChannelId, $request, $context): array {
+            $query = $request->query->all();
+            if (\is_string($query['people'] ?? null) && preg_match('/^\d{1,3}$/D', $query['people']) === 1) {
+                $query['people'] = (int) $query['people'];
+            }
+            $fields = new RequestFields($query, ['people', 'startsAt', 'reservationId']);
+
+            return $this->book->freeTables(
+                $salesChannelId,
+                $timeZone,
+                $fields->has('people') ? $fields->int('people', 1, ReservationSettings::MAX_PEOPLE) : null,
+                $fields->has('startsAt') ? $fields->moment('startsAt') : null,
+                $fields->has('reservationId') ? $fields->id('reservationId') : null,
+                $context,
+            );
+        });
+    }
+
+    /** @psalm-suppress PossiblyUnusedMethod */
+    #[Route(path: '', name: 'enter', defaults: ['_acl' => [self::UPDATE_PRIVILEGE]], methods: ['POST'])]
+    public function enter(string $salesChannelId, Request $request, Context $context): JsonResponse
+    {
+        $isNew = false;
+        $response = $this->answer($salesChannelId, $context, function (\DateTimeZone $timeZone) use ($salesChannelId, $request, $context, &$isNew): array {
+            [$reservation, $isNew] = $this->book->enter($salesChannelId, $timeZone, Entry::fromBody($request->request->all()), $context);
+
+            return $reservation;
+        });
+
+        return $isNew ? $response->setStatusCode(Response::HTTP_CREATED) : $response;
+    }
+
+    /** @psalm-suppress PossiblyUnusedMethod */
+    #[Route(path: '/{id}/{step}', name: 'step', requirements: ['step' => 'cancel|seat|no-show|free|move'], defaults: ['_acl' => [self::UPDATE_PRIVILEGE]], methods: ['POST'])]
+    public function step(string $salesChannelId, string $id, string $step, Request $request, Context $context): JsonResponse
+    {
+        return $this->answer($salesChannelId, $context, fn (\DateTimeZone $timeZone): array => $this->book->step(
+            $salesChannelId,
+            $timeZone,
+            $id,
+            self::stepRequest(Step::from($step), $request->request->all()),
+            $context,
+        ));
+    }
+
+    /**
+     * @param array<array-key, mixed> $body
+     */
+    private static function stepRequest(Step $step, array $body): StepRequest
+    {
+        $fields = new RequestFields($body, match ($step) {
+            Step::Move => ['revision', 'startsAt', 'tableIds'],
+            Step::Seat => ['revision', 'tableIds'],
+            default => ['revision'],
+        });
+        $request = new StepRequest(
+            $step,
+            $fields->int('revision', 1, \PHP_INT_MAX),
+            $fields->has('startsAt') ? $fields->moment('startsAt') : null,
+            $fields->has('tableIds') ? $fields->ids('tableIds', Entry::MAX_TABLES) : null,
+        );
+        if ($step === Step::Move && $request->startsAt === null && $request->tableIds === null) {
+            throw $fields->invalid('startsAt', 'or tableIds is needed.');
+        }
+
+        return $request;
+    }
+
+    private static function day(RequestFields $fields, string $field): string
+    {
+        $day = $fields->matching($field, '/^\d{4}-\d{2}-\d{2}$/D', 'must be a day like 2027-01-02.');
+        [$year, $month, $date] = array_map(\intval(...), explode('-', $day));
+
+        return checkdate($month, $date, $year) ? $day : throw $fields->invalid($field, 'must be a day like 2027-01-02.');
+    }
+
+    /**
+     * Branch and sales channel are checked first, before anything of the request is read.
+     *
+     * @param callable(\DateTimeZone): array<string, mixed> $work
+     */
+    private function answer(string $salesChannelId, Context $context, callable $work): JsonResponse
+    {
+        try {
+            if (!$this->branchBinding->allows($context, $salesChannelId)) {
+                throw new ReservationRefused(ReservationRefused::BRANCH);
+            }
+            $response = new JsonResponse($work($this->book->timeZone($salesChannelId)));
+        } catch (ReservationRefused $refused) {
+            $response = $refused->toResponse();
+        }
+        // Guest data: no cache in between keeps it.
+        $response->headers->set('Cache-Control', 'no-store, private');
+
+        return $response;
+    }
+}
