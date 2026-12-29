@@ -16,6 +16,10 @@ test: ## Run unit tests
 test-administration: ## Run the administration tests (Node 22.15 or newer)
 	node --test tests/Administration/*.test.mjs
 
+.PHONY: test-reservations
+test-reservations: ## Table reservations against a running throwaway Shopware (settings: tests/EndToEnd/reservations.mjs)
+	node tests/EndToEnd/reservations.mjs
+
 .PHONY: cs-fix
 cs-fix: ## Run php-cs-fixer to fix code style
 	$(PHP_BIN) $(PHPCSFIXER) fix --config=.php-cs-fixer.dist.php --allow-risky=yes

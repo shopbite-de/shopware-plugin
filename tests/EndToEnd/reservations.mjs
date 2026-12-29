@@ -1,0 +1,294 @@
+// Table reservations against a running Shopware with the plugin and a real database: the routes, two
+// requests at once, the rights of the staff roles and the deletion. `make test-reservations`.
+//
+// Only for a throwaway shop: it replaces the opening hours, holidays, tables and reservations of the
+// first two sales channels and creates staff accounts.
+//
+//   SHOPWARE_URL    http://localhost:8000
+//   ADMIN_USER      admin
+//   ADMIN_PASSWORD  shopware
+//   CONSOLE         docker compose exec -T web php bin/console
+//   SQL             docker compose exec -T database mariadb -uroot -proot -N shopware
+import { execSync } from 'node:child_process'
+import { randomBytes, randomUUID } from 'node:crypto'
+
+const URL = process.env.SHOPWARE_URL ?? 'http://localhost:8000'
+const CONSOLE = process.env.CONSOLE ?? 'docker compose exec -T web php bin/console'
+const SQL = process.env.SQL ?? 'docker compose exec -T database mariadb -uroot -proot -N shopware'
+const GUEST = 'Guest ' + randomBytes(4).toString('hex')
+const PHONE = '+49 ' + randomBytes(4).readUInt32BE()
+
+let failed = 0
+const check = (name, ok, seen) => {
+  if (!ok) failed++
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : ': ' + JSON.stringify(seen)}`)
+}
+const equal = (name, seen, expected) => check(name, JSON.stringify(seen) === JSON.stringify(expected), { seen, expected })
+const console_ = (args) => execSync(`${CONSOLE} ${args}`, { encoding: 'utf8' })
+const sql = (query) => execSync(SQL, { input: query, encoding: 'utf8' }).trim()
+const id = () => randomUUID().replaceAll('-', '')
+
+const token = async (username, password) => {
+  const response = await fetch(`${URL}/api/oauth/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ grant_type: 'password', client_id: 'administration', scopes: 'write', username, password }),
+  })
+  return (await response.json()).access_token
+}
+const client = (bearer) => async (method, path, body) => {
+  const response = await fetch(`${URL}/api/${path}`, {
+    method,
+    headers: { authorization: `Bearer ${bearer}`, accept: 'application/json', 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  const text = await response.text()
+  const json = text === '' ? null : JSON.parse(text)
+  return { status: response.status, json, code: json?.errors?.[0]?.code, meta: json?.errors?.[0]?.meta }
+}
+const seen = (answer) => [answer.status, answer.code]
+
+// Days and times in Berlin, the default time zone of a sales channel.
+const berlin = (date) => {
+  const part = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin', year: 'numeric', month: '2-digit', day: '2-digit', timeZoneName: 'longOffset' }).formatToParts(date).map(({ type, value }) => [type, value]))
+  return { day: `${part.year}-${part.month}-${part.day}`, offset: part.timeZoneName.slice(3) || '+00:00' }
+}
+const inDays = (days) => berlin(new Date(Date.now() + days * 86400_000)).day
+const at = (day, time) => `${day}T${time}:00${berlin(new Date(`${day}T12:00:00Z`)).offset}`
+const weekday = (day) => new Date(`${day}T12:00:00Z`).getUTCDay() || 7
+const minutesAgo = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString()
+
+const admin = client(await token(process.env.ADMIN_USER ?? 'admin', process.env.ADMIN_PASSWORD ?? 'shopware'))
+const [A, B] = (await admin('POST', 'search/sales-channel', { limit: 2, sort: [{ field: 'name', order: 'DESC' }] })).json.data.map((channel) => channel.id)
+const base = `_action/shopbite/reservations/${A}`
+
+// Open around the clock, except three days that show the rules.
+const [LIMITED, NIGHT, HOLIDAY, FREE] = [3, 4, 5, 6].map(inDays)
+sql(`DELETE FROM shopbite_reservation; DELETE FROM shopbite_reservation_room; DELETE FROM shopbite_reservation_settings;
+  DELETE FROM shopbite_holiday; DELETE FROM shopbite_business_hour;`)
+await admin('POST', '_action/sync', [
+  { entity: 'shopbite_business_hour', action: 'upsert', payload: [1, 2, 3, 4, 5, 6, 7].map((day) => ({
+    id: id(),
+    salesChannelId: A,
+    dayOfWeek: day,
+    openingTime: { [weekday(LIMITED)]: '11:00', [weekday(NIGHT)]: '18:00' }[day] ?? '00:00',
+    closingTime: { [weekday(LIMITED)]: '22:00', [weekday(NIGHT)]: '02:00' }[day] ?? '24:00',
+  })) },
+  { entity: 'shopbite_holiday', action: 'upsert', payload: [{ id: id(), salesChannelId: A, start: `${HOLIDAY}T12:00:00Z`, end: `${HOLIDAY}T12:00:00Z` }] },
+])
+
+const staff = async (name, role, branch) => {
+  const username = `${name}-${randomBytes(3).toString('hex')}`
+  const out = console_(`shopbite:staff:create ${username} --role=${role} --branch=${branch} --name="${name} Test" --generate-password`)
+  return client(await token(username, /Password: (\S+)/.exec(out)[1]))
+}
+const manager = await staff('Manager', 'management', A)
+const desk = await staff('Desk', 'personal', A)
+const other = await staff('Other', 'personal', B)
+
+const entry = (startsAt, more = {}) => ({ attemptId: randomUUID(), people: 2, startsAt, name: GUEST, phone: PHONE, ...more })
+const enter = (startsAt, more, by = desk) => by('POST', base, entry(startsAt, more))
+const step = (reservation, name, more = {}, by = desk) => by('POST', `${base}/${reservation.id}/${name}`, { revision: reservation.revision, ...more })
+const history = (reservation) => Number(sql(`SELECT COUNT(*) FROM state_machine_history WHERE referenced_id = UNHEX('${reservation.id}')`))
+
+// ---- off
+for (const [method, path, body] of [
+  ['GET', '/tables'], ['PUT', '/tables', { revision: 0, rooms: [] }], ['GET', `?day=${FREE}`], ['GET', `/free-tables?people=2&startsAt=${encodeURIComponent(at(FREE, '19:00'))}`],
+  ['POST', '', entry(at(FREE, '19:00'))], ['POST', `/${id()}/cancel`, { revision: 1 }],
+]) {
+  equal(`off: ${method} ${path.split('?')[0]}`, seen(await manager(method, base + path, body)), [409, 'SHOPBITE__RESERVATIONS_OFF'])
+}
+equal('off: the settings answer', (await desk('GET', `${base}/settings`)).json, {
+  reservations: 'off',
+  durations: [{ upToPeople: 2, minutes: 90 }, { upToPeople: 4, minutes: 120 }, { upToPeople: 8, minutes: 150 }, { upToPeople: null, minutes: 180 }],
+  deleteAfterDays: 30,
+  deletion: { lastRunAt: null, overdue: false },
+})
+
+// ---- settings and tables
+equal('settings: only the management changes them', (await desk('PATCH', `${base}/settings`, { reservations: 'book' })).status, 403)
+equal('settings: a wrong value changes nothing', seen(await manager('PATCH', `${base}/settings`, { reservations: 'book', deleteAfterDays: 0 })), [400, 'SHOPBITE__RESERVATION_INVALID'])
+sql(`DELETE FROM scheduled_task WHERE name = 'shopbite.reservation.delete_old'`)
+equal('settings: switched on', (await manager('PATCH', `${base}/settings`, { reservations: 'book' })).json.reservations, 'book')
+equal('settings: switching on makes sure that the deletion is scheduled', sql(`SELECT status FROM scheduled_task WHERE name = 'shopbite.reservation.delete_old'`), 'scheduled')
+const [ROOM, T1, T2, T3] = [id(), id(), id(), id()]
+const table = (tableId, name, minPeople, maxPeople) => ({ id: tableId, name, minPeople, maxPeople, active: true })
+const rooms = [{ id: ROOM, name: 'Main room', active: true, tables: [table(T1, 'T1', 1, 2), table(T2, 'T2', 2, 4), table(T3, 'T3', 2, 4)] }]
+equal('tables: only the management changes them', (await desk('PUT', `${base}/tables`, { revision: 0, rooms })).status, 403)
+equal('tables: stored', (await manager('PUT', `${base}/tables`, { revision: 0, rooms })).json.revision, 1)
+equal('tables: sent twice, stored once', (await manager('PUT', `${base}/tables`, { revision: 0, rooms })).json.revision, 1)
+equal('tables: somebody else changed them', seen(await manager('PUT', `${base}/tables`, { revision: 0, rooms: [] })), [409, 'SHOPBITE__RESERVATION_TABLES_CHANGED'])
+equal('tables: ids of another sales channel', await (async () => {
+  await admin('PATCH', `_action/shopbite/reservations/${B}/settings`, { reservations: 'book' })
+  return seen(await admin('PUT', `_action/shopbite/reservations/${B}/tables`, { revision: 0, rooms }))
+})(), [400, 'SHOPBITE__RESERVATION_INVALID'])
+
+// ---- entries
+const first = await enter(at(FREE, '19:00'), { note: 'Window' })
+equal('entry: smallest free table', [first.status, first.json.state, first.json.tables.map(({ name }) => name), first.json.startsAt, first.json.endsAt, first.json.day],
+  [201, 'confirmed', ['T1'], at(FREE, '19:00'), at(FREE, '20:30'), FREE])
+const taken = await enter(at(FREE, '20:00'), { tableIds: [T1] })
+equal('entry: a taken table is refused and the free ones are named', [...seen(taken), taken.meta.tableIds, taken.meta.suggestedTableIds, taken.meta.freeTables.map(({ name }) => name)],
+  [409, 'SHOPBITE__RESERVATION_TABLE_TAKEN', [T1], [T2], ['T2', 'T3']])
+equal('entry: right after another one', (await enter(at(FREE, '20:30'), { tableIds: [T1] })).status, 201)
+equal('entry: right before another one', (await enter(at(FREE, '17:30'), { tableIds: [T1] })).status, 201)
+equal('entry: several tables for a group', (await enter(at(FREE, '12:00'), { people: 8, tableIds: [T3, T2] })).json.tables.map(({ name }) => name), ['T2', 'T3'])
+equal('entry: no table fits a group', seen(await enter(at(FREE, '15:00'), { people: 8 })), [409, 'SHOPBITE__RESERVATION_NO_TABLE'])
+equal('entry: outside the opening hours', seen(await enter(at(LIMITED, '22:00'))), [400, 'SHOPBITE__RESERVATION_CLOSED'])
+equal('entry: holiday', seen(await enter(at(HOLIDAY, '19:00'))), [400, 'SHOPBITE__RESERVATION_HOLIDAY'])
+equal('entry: over', seen(await enter(minutesAgo(200))), [400, 'SHOPBITE__RESERVATION_OVER'])
+const night = await enter(at(HOLIDAY, '00:30'))
+equal('entry: past midnight into a holiday belongs to the evening', [night.status, night.json.day], [201, NIGHT])
+equal('day: the evening lists it', (await desk('GET', `${base}?day=${NIGHT}`)).json.reservations.map(({ id: listed }) => listed), [night.json.id])
+const lost = entry(at(LIMITED, '12:00'))
+const [stored, repeated] = [await desk('POST', base, lost), await desk('POST', base, lost)]
+equal('entry: sent twice, stored once', [stored.status, repeated.status, repeated.json], [201, 200, stored.json])
+const free = await desk('GET', `${base}/free-tables?people=2&startsAt=${encodeURIComponent(at(FREE, '19:00'))}`)
+equal('free tables: the best first', [free.json.suggestedTableIds, free.json.freeTables.map(({ name }) => name)], [[T2], ['T2', 'T3']])
+const days = (await desk('GET', `${base}?day=${LIMITED}&until=${HOLIDAY}`)).json
+equal('days: holidays and services', days.days.map(({ day, holiday, services }) => [day, holiday, services[0].closesAt]),
+  [[LIMITED, false, at(LIMITED, '22:00')], [NIGHT, false, at(HOLIDAY, '02:00')], [HOLIDAY, true, at(inDays(6), '00:00')]])
+equal('days: too many', seen(await desk('GET', `${base}?day=2027-01-01&until=2027-03-04`)), [400, 'SHOPBITE__RESERVATION_INVALID'])
+
+// ---- steps, each one sent twice as after a lost answer
+const twice = async (name, reservation, stepName, state, more = {}) => {
+  const before = history(reservation)
+  const [once, again] = [await step(reservation, stepName, more), await step(reservation, stepName, more)]
+  equal(`${name}: ${reservation.state} becomes ${state}`, once.json.state, state)
+  equal(`${name}: again gives the same`, [once.status, again.status, again.json], [200, 200, once.json])
+  equal(`${name}: one entry in the history for one change of the state`, history(reservation) - before, state === reservation.state ? 0 : 1)
+  return once.json
+}
+let visit = (await enter(minutesAgo(30), { tableIds: [T1] })).json
+const confirmed = visit
+visit = await twice('seat', visit, 'seat', 'seated')
+equal('seat: who did it', [visit.state, visit.stateChangedBy, visit.steps], ['seated', 'Desk Test', ['no-show', 'free', 'move']])
+equal('late cancel: the guests have come', (({ status, code, meta }) => [status, code, meta.reservation.state])(await step(confirmed, 'cancel')), [409, 'SHOPBITE__RESERVATION_CHANGED', 'seated'])
+equal('cancel of seated guests', seen(await step(visit, 'cancel')), [409, 'SHOPBITE__RESERVATION_STEP_NOT_POSSIBLE'])
+visit = await twice('take back seated', visit, 'no-show', 'confirmed')
+equal('late seat: does not undo it', seen(await step(confirmed, 'seat')), [409, 'SHOPBITE__RESERVATION_CHANGED'])
+visit = await twice('no-show', visit, 'no-show', 'no_show')
+equal('no-show: the table is free', (await desk('GET', `${base}/free-tables?people=2&startsAt=${encodeURIComponent(minutesAgo(5))}`)).json.suggestedTableIds, [T1])
+const walkIn = (await enter(minutesAgo(5), { tableIds: [T1] })).json
+const late = await step(visit, 'seat')
+equal('seat after a no-show: the table is taken now', [...seen(late), late.meta.suggestedTableIds], [409, 'SHOPBITE__RESERVATION_TABLE_TAKEN', [T2]])
+equal('seat after a no-show: nothing changed', history(visit), 3)
+visit = await twice('seat after a no-show at another table', visit, 'seat', 'seated', { tableIds: [T2] })
+visit = await twice('move seated guests', visit, 'move', 'seated', { tableIds: [T3] })
+equal('move seated guests to another time', seen(await step(visit, 'move', { startsAt: at(FREE, '10:00') })), [409, 'SHOPBITE__RESERVATION_STEP_NOT_POSSIBLE'])
+visit = await twice('free', visit, 'free', 'seated')
+equal('free: the table can be taken at once', (await enter(minutesAgo(10), { tableIds: [T3] })).status, 201)
+let moved = (await enter(at(LIMITED, '18:00'), { tableIds: [T1] })).json
+equal('no-show before the start', seen(await step(moved, 'no-show')), [409, 'SHOPBITE__RESERVATION_NOT_STARTED'])
+equal('move onto a taken table', seen(await step(moved, 'move', { startsAt: at(FREE, '19:30') })), [409, 'SHOPBITE__RESERVATION_TABLE_TAKEN'])
+equal('move to a holiday', seen(await step(moved, 'move', { startsAt: at(HOLIDAY, '19:30') })), [400, 'SHOPBITE__RESERVATION_HOLIDAY'])
+moved = await twice('move to another time', moved, 'move', 'confirmed', { startsAt: at(FREE, '10:00') })
+equal('move: day, end and table follow', [moved.day, moved.endsAt, moved.tables[0].id], [FREE, at(FREE, '11:30'), T1])
+moved = await twice('cancel', moved, 'cancel', 'cancelled')
+equal('cancelled: no step left', moved.steps, [])
+
+// ---- tables in use
+equal('tables: one with reservations to come cannot be deleted', (({ status, code, meta }) => [status, code, meta.tables.map(({ name }) => name)])(
+  await manager('PUT', `${base}/tables`, { revision: 1, rooms: [{ ...rooms[0], tables: [rooms[0].tables[1]] }] })), [409, 'SHOPBITE__RESERVATION_TABLE_IN_USE', ['T1', 'T3']])
+const off = [{ ...rooms[0], tables: rooms[0].tables.map((one) => ({ ...one, active: one.id !== T1 })) }]
+equal('tables: it can be switched off', (await manager('PUT', `${base}/tables`, { revision: 1, rooms: off })).json.rooms[0].tables.map(({ active, upcoming }) => [active, upcoming > 0]), [[false, true], [true, true], [true, true]])
+equal('tables: switched off, no new reservation', seen(await enter(at(FREE, '05:00'), { tableIds: [T1] })), [409, 'SHOPBITE__RESERVATION_TABLE_TAKEN'])
+await manager('PUT', `${base}/tables`, { revision: 2, rooms })
+
+// ---- two at once, with real parallel requests
+const tally = (answers) => answers.map(({ status }) => status).sort().join()
+const parallel = 6
+const expected = [201, ...Array(parallel - 1).fill(409)].join()
+const clock = (round) => `${String(round).padStart(2, '0')}:00`
+const openDays = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18].map(inDays).filter((day) => ![weekday(LIMITED), weekday(NIGHT)].includes(weekday(day)))
+let results = []
+for (let round = 0; round < 24; round += 2) results.push(tally(await Promise.all(Array.from({ length: parallel }, () => enter(at(openDays[0], clock(round)), { tableIds: [T1] })))))
+equal(`race: ${parallel} entries for one table, 12 rounds, one is stored each time`, [...new Set(results)], [expected])
+results = []
+for (let round = 0; round < 24; round += 3) results.push(tally(await Promise.all(Array.from({ length: parallel }, () => enter(at(openDays[1], clock(round)), { people: 4 })))))
+equal(`race: ${parallel} entries for the two best tables, 8 rounds, two are stored each time`, [...new Set(results)], [[201, 201, ...Array(parallel - 2).fill(409)].join()])
+results = []
+for (let round = 0; round < 24; round += 2) {
+  const same = entry(at(openDays[2], clock(round)))
+  const answers = await Promise.all(Array.from({ length: parallel }, () => desk('POST', base, same)))
+  results.push(`${tally(answers)} ${new Set(answers.map(({ json }) => json.id)).size}`)
+}
+equal('race: the same entry at once is stored once', [...new Set(results)], [`${[...Array(parallel - 1).fill(200), 201].join()} 1`])
+results = []
+for (let round = 0; round < 24; round += 4) {
+  const [one, two] = [(await enter(at(openDays[3], clock(round)), { tableIds: [T1] })).json, (await enter(at(openDays[3], clock(round)), { tableIds: [T2] })).json]
+  results.push(tally(await Promise.all([step(one, 'move', { tableIds: [T3] }), step(two, 'move', { tableIds: [T3] }), enter(at(openDays[3], clock(round)), { tableIds: [T3] })])).replace('201', '200'))
+}
+equal('race: two moves and an entry for one table', [...new Set(results)], ['200,409,409'])
+results = []
+for (let round = 0; round < 6; round++) {
+  const one = (await enter(at(openDays[4], clock(3 * round)))).json
+  const answers = await Promise.all([step(one, 'seat'), step(one, 'cancel'), step(one, 'seat'), step(one, 'cancel')])
+  results.push(`${tally(answers)} ${history(one)}`)
+}
+equal('race: seat and cancel at once, one of them happens', [...new Set(results)], ['200,200,409,409 1'])
+equal('race: nothing overlaps in the database', sql(`SELECT COUNT(*) FROM shopbite_reservation r JOIN shopbite_reservation_table_assignment a ON a.reservation_id = r.id
+  JOIN shopbite_reservation_table_assignment b ON b.table_id = a.table_id AND b.reservation_id > a.reservation_id JOIN shopbite_reservation o ON o.id = b.reservation_id
+  JOIN state_machine_state s ON s.id = r.state_id JOIN state_machine_state t ON t.id = o.state_id
+  WHERE s.technical_name IN ('confirmed','seated') AND t.technical_name IN ('confirmed','seated') AND r.starts_at > UTC_TIMESTAMP() AND o.starts_at > UTC_TIMESTAMP() AND r.starts_at < o.ends_at AND o.starts_at < r.ends_at`), '0')
+
+// ---- rights
+const target = walkIn
+const fingerprint = () => sql(`SELECT HEX(state_id), revision, name, updated_at FROM shopbite_reservation WHERE id = UNHEX('${target.id}'); SELECT COUNT(*) FROM shopbite_reservation`)
+const untouched = fingerprint()
+const branch = [403, 'SHOPBITE__BRANCH_ACCESS_DENIED']
+equal('other branch: settings', seen(await other('GET', `${base}/settings`)), branch)
+equal('other branch: tables', seen(await other('GET', `${base}/tables`)), branch)
+equal('other branch: day', seen(await other('GET', `${base}?day=${FREE}`)), branch)
+equal('other branch: free tables', seen(await other('GET', `${base}/free-tables?reservationId=${target.id}`)), branch)
+equal('other branch: entry', seen(await enter(at(FREE, '03:00'), {}, other)), branch)
+equal('other branch: step', seen(await step(target, 'cancel', {}, other)), branch)
+equal('other branch: a foreign id below the own branch', seen(await other('POST', `_action/shopbite/reservations/${B}/${target.id}/cancel`, { revision: 1 })), [404, 'SHOPBITE__RESERVATION_NOT_FOUND'])
+for (const [name, by] of [['staff', desk], ['management', manager], ['other branch', other], ['administrator', admin]]) {
+  for (const [route, ...request] of [
+    ['search', 'POST', 'search/shopbite-reservation', {}],
+    ['search ids', 'POST', 'search-ids/shopbite-reservation', {}],
+    ['aggregation', 'POST', 'search/shopbite-reservation', { limit: 1, aggregations: [{ name: 'names', type: 'terms', field: 'name' }] }],
+    ['detail', 'GET', `shopbite-reservation/${target.id}`],
+    ['update', 'PATCH', `shopbite-reservation/${target.id}`, { name: 'x' }],
+    ['delete', 'DELETE', `shopbite-reservation/${target.id}`],
+    ['sync upsert', 'POST', '_action/sync', [{ entity: 'shopbite_reservation', action: 'upsert', payload: [{ id: target.id, name: 'x' }] }]],
+    ['sync delete', 'POST', '_action/sync', [{ entity: 'shopbite_reservation', action: 'delete', payload: [{ id: target.id }] }]],
+  ]) {
+    const answer = await by(...request)
+    check(`${name}: Shopware's ${route} is refused`, answer.status === 403 && !JSON.stringify(answer.json).includes(GUEST), [answer.status, answer.json])
+  }
+  if (by !== admin) {
+    equal(`${name}: Shopware's state route is refused`, (await by('POST', `_action/state-machine/shopbite_reservation/${target.id}/state/cancel`)).status, 403)
+    equal(`${name}: Shopware's list of transitions is refused`, (await by('GET', `_action/state-machine/shopbite_reservation/${target.id}/state`)).status, 403)
+    equal(`${name}: the state history is refused`, (await by('POST', 'search/state-machine-history', {})).status, 403)
+  }
+  for (const entity of ['room', 'table', 'settings', 'table-assignment']) {
+    equal(`${name}: Shopware does not know shopbite-reservation-${entity}`, (await by('POST', `search/shopbite-reservation-${entity}`, {})).status, 404)
+  }
+}
+equal('rights: nothing changed', fingerprint(), untouched)
+
+// ---- deletion
+const old = (await enter(minutesAgo(60), { tableIds: [T2] })).json
+await step(old, 'seat')
+const early = (await enter(at(FREE, '22:30'))).json
+await step(early, 'cancel')
+const kept = (await enter(at(FREE, '22:30'), { tableIds: [T2] })).json
+sql(`UPDATE shopbite_reservation SET starts_at = starts_at - INTERVAL 31 DAY, ends_at = ends_at - INTERVAL 31 DAY, day = day - INTERVAL 31 DAY WHERE id = UNHEX('${old.id}');
+  UPDATE shopbite_reservation SET cancelled_at = cancelled_at - INTERVAL 31 DAY WHERE id = UNHEX('${early.id}');
+  UPDATE shopbite_reservation_settings SET created_at = created_at - INTERVAL 3 DAY`)
+const listed = async (day) => (await desk('GET', `${base}?day=${day}`)).json.reservations.map((reservation) => reservation.id)
+check('deletion: an old one is not listed, before the task runs', !(await listed(inDays(-31))).includes(old.id) && !(await listed(FREE)).includes(early.id))
+equal('deletion: nor can it be changed', seen(await step({ ...old, revision: 2 }, 'free')), [404, 'SHOPBITE__RESERVATION_NOT_FOUND'])
+equal('deletion: the settings say that it is overdue', (await desk('GET', `${base}/settings`)).json.deletion, { lastRunAt: null, overdue: true })
+const rows = (reservation) => sql(`SELECT (SELECT COUNT(*) FROM shopbite_reservation WHERE id = UNHEX('${reservation.id}')), (SELECT COUNT(*) FROM shopbite_reservation_table_assignment WHERE reservation_id = UNHEX('${reservation.id}')), (SELECT COUNT(*) FROM state_machine_history WHERE referenced_id = UNHEX('${reservation.id}'))`)
+equal('deletion: before', [rows(old), rows(early), rows(kept)], ['1\t1\t1', '1\t1\t1', '1\t1\t0'])
+console_('scheduled-task:run-single shopbite.reservation.delete_old')
+equal('deletion: reservation, tables and history are gone, the others stay', [rows(old), rows(early), rows(kept)], ['0\t0\t0', '0\t0\t0', '1\t1\t0'])
+const deletion = (await desk('GET', `${base}/settings`)).json.deletion
+check('deletion: the settings say when it ran', !deletion.overdue && Date.now() - Date.parse(deletion.lastRunAt) < 60_000, deletion)
+
+console.log(failed === 0 ? '\nall ok' : `\n${failed} failed`)
+console.log(`Guest data of this run, for a look into the logs: "${GUEST}" "${PHONE}"`)
+process.exit(failed === 0 ? 0 : 1)
