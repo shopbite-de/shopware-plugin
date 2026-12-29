@@ -222,7 +222,7 @@ Moments in a request are ISO 8601 **with an offset** (else 400); seconds are cut
 ```
 
 - `reservations`: `off` (default) or `book` (the staff keeps the book). More values may follow; treat an unknown one as `book`.
-- `durations`: how long a visit takes by number of people, 1 to 10 steps with ascending `upToPeople`, the last one with `null` for everybody else; 15 to 720 minutes. A change counts for new entries only. The values above are the default.
+- `durations`: how long a visit takes by number of people, 1 to 10 steps with ascending `upToPeople`, the last one with `null` for everybody else; 15 to 720 minutes. A change counts for new entries, and for a reservation whose number of people is changed afterwards. The values above are the default.
 - `deleteAfterDays`: 1 to 365, default 30. See [Deletion](#deletion).
 - `deletion.lastRunAt`: when the deletion last ran for this sales channel, `null` when it never did. `deletion.overdue`: it has not run for two days, so Shopware's scheduled tasks do not work. Show a warning then.
 
@@ -397,7 +397,7 @@ What a reservation has it keeps: its own tables count as available to it when th
 
 - **Length**: another number of people sets the planned end anew, start plus the length that the settings now give for that number. This is also so for seated guests: their visit still counts from `startsAt`, not from when they sat down. With fewer people the visit can become shorter, for guests who have been there for long even over (`stillSeated`). Without another number the length stays, also when the settings have changed since.
 - **Tables** stay without `tableIds`. More people than before need as many seats: when the largest numbers of people of the tables add up to less, the answer is 409 `SHOPBITE__RESERVATION_NO_TABLE`. The staff may squeeze them in: tables named in `tableIds`, also the present ones, are not checked for seats. Fewer people keep their tables, also below the smallest number; `free-tables` with `step=change` names a better one.
-- The tables must be free when the reservation needs more than it has: a new time, other tables or a later end. If the longer visit meets the next one, the answer is 409 `SHOPBITE__RESERVATION_TABLE_TAKEN`. Name, phone, note and a shorter visit are never refused for a table.
+- The tables must be free when the reservation needs more than it has: a new time, other tables or a later end. If the longer visit meets the next one, the answer is 409 `SHOPBITE__RESERVATION_TABLE_TAKEN`. Name, phone, note, and fewer people at the same time and tables, are not refused, unless their visit gets longer.
 - Both refusals name the free tables for the changed visit. Send the request again with some of them in `tableIds`.
 
 ### Errors
