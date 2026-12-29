@@ -6,7 +6,14 @@ namespace ShopBite\Reservation;
 
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Exception\DriverException;
 use Doctrine\DBAL\Exception\RetryableException;
+
+use function Psl\Type\bool;
+use function Psl\Type\int;
+use function Psl\Type\nullable;
+use function Psl\Type\string;
+
 use Shopware\Core\Defaults;
 use Shopware\Core\Framework\Uuid\Uuid;
 
@@ -20,6 +27,9 @@ final readonly class ReservationStore
 {
     /** How long a request waits for the book of its restaurant before it is refused as BUSY. */
     private const int LOCK_WAIT_SECONDS = 5;
+
+    /** MariaDB and MySQL, after a deadlock has ended the transaction with its savepoints. */
+    private const int NO_SUCH_SAVEPOINT = 1305;
 
     /** When a reservation counts as ended for its deletion. */
     private const string ENDED = 'LEAST(r.ends_at, COALESCE(r.cancelled_at, r.ends_at))';
@@ -47,25 +57,41 @@ final readonly class ReservationStore
      * every order refers to it).
      *
      * Nothing slow and no event belongs in here. A request that waits too long or loses a deadlock
-     * is refused, not tried again: whoever sent it sends it again (attemptId, revision).
+     * is refused, not tried again: whoever sent it sends it again (attemptId, revision). Shopware's
+     * RetryableTransaction is no help: it would wait ten more times, and its way without retries
+     * does not exist in 6.7.3.
      *
      * @template T
      *
      * @param callable(ReservationSettings): T $work
+     * @param \DateTimeImmutable|null          $createdAt makes the row when there is none yet
      *
      * @return T
      */
-    public function locked(string $salesChannelId, callable $work): mixed
+    public function locked(string $salesChannelId, callable $work, ?\DateTimeImmutable $createdAt = null): mixed
     {
         $this->connection->executeStatement('SET SESSION innodb_lock_wait_timeout = ' . self::LOCK_WAIT_SECONDS);
 
         try {
-            return $this->connection->transactional(fn (): mixed => $work(ReservationSettings::fromRow($this->connection->fetchAssociative(
-                'SELECT * FROM shopbite_reservation_settings WHERE sales_channel_id = :channel FOR UPDATE',
-                ['channel' => Uuid::fromHexToBytes($salesChannelId)],
-            ))));
-        } catch (RetryableException) {
-            throw new ReservationRefused(ReservationRefused::BUSY);
+            return $this->connection->transactional(function () use ($salesChannelId, $work, $createdAt): mixed {
+                if ($createdAt !== null) {
+                    $this->createSettings($salesChannelId, $createdAt);
+                }
+
+                return $work(ReservationSettings::fromRow($this->connection->fetchAssociative(
+                    'SELECT * FROM shopbite_reservation_settings WHERE sales_channel_id = :channel FOR UPDATE',
+                    ['channel' => Uuid::fromHexToBytes($salesChannelId)],
+                )));
+            });
+        } catch (\Throwable $exception) {
+            if ($this->connection->getTransactionNestingLevel() > 0) {
+                // A deadlock in a nested transaction (Shopware's writes) ends the whole one in the
+                // database. DBAL then fails to go back to the savepoint and still believes in a
+                // transaction (doctrine/dbal#6651). A new connection is in none.
+                $this->connection->close();
+            }
+
+            throw self::isLostLock($exception) ? new ReservationRefused(ReservationRefused::BUSY) : $exception;
         } finally {
             $this->connection->executeStatement('SET SESSION innodb_lock_wait_timeout = DEFAULT');
         }
@@ -79,10 +105,21 @@ final readonly class ReservationStore
         ));
     }
 
+    private static function isLostLock(\Throwable $exception): bool
+    {
+        for ($cause = $exception; $cause !== null; $cause = $cause->getPrevious()) {
+            if ($cause instanceof RetryableException || ($cause instanceof DriverException && $cause->getCode() === self::NO_SUCH_SAVEPOINT)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /**
      * Makes sure there is a row to lock.
      */
-    public function createSettings(string $salesChannelId, \DateTimeImmutable $now): void
+    private function createSettings(string $salesChannelId, \DateTimeImmutable $now): void
     {
         $default = new ReservationSettings();
         $this->connection->executeStatement(
@@ -252,20 +289,20 @@ final readonly class ReservationStore
              ORDER BY t.position, t.id',
             $channel,
         ) as $row) {
-            $tables[(string) $row['room_id']][] = [
-                'id' => (string) $row['id'],
-                'name' => (string) $row['name'],
-                'minPeople' => (int) $row['min_people'],
-                'maxPeople' => (int) $row['max_people'],
-                'active' => (bool) $row['active'],
+            $tables[string()->coerce($row['room_id'])][] = [
+                'id' => string()->coerce($row['id']),
+                'name' => string()->coerce($row['name']),
+                'minPeople' => int()->coerce($row['min_people']),
+                'maxPeople' => int()->coerce($row['max_people']),
+                'active' => bool()->coerce($row['active']),
             ];
         }
 
         return array_map(static fn (array $row): array => [
-            'id' => (string) $row['id'],
-            'name' => (string) $row['name'],
-            'active' => (bool) $row['active'],
-            'tables' => $tables[(string) $row['id']] ?? [],
+            'id' => string()->coerce($row['id']),
+            'name' => string()->coerce($row['name']),
+            'active' => bool()->coerce($row['active']),
+            'tables' => $tables[string()->coerce($row['id'])] ?? [],
         ], $this->connection->fetchAllAssociative(
             'SELECT LOWER(HEX(id)) AS id, name, active FROM shopbite_reservation_room WHERE sales_channel_id = :channel ORDER BY position, id',
             $channel,
@@ -424,6 +461,11 @@ final readonly class ReservationStore
             ['channel' => Uuid::fromHexToBytes($salesChannelId), 'now' => self::stored($now)],
         );
     }
+    public function isScheduled(string $taskName): bool
+    {
+        return $this->connection->fetchOne('SELECT 1 FROM scheduled_task WHERE name = :name', ['name' => $taskName]) !== false;
+    }
+
 
     /**
      * @param array<string, mixed> $parameters
@@ -456,7 +498,7 @@ final readonly class ReservationStore
             ['ids' => $ids],
             self::IDS,
         ) as $row) {
-            $tables[(string) $row['reservation_id']][] = self::table($row);
+            $tables[string()->coerce($row['reservation_id'])][] = self::table($row);
         }
 
         // The last row of each reservation wins. Ids count up, for two changes in one millisecond.
@@ -471,27 +513,28 @@ final readonly class ReservationStore
         );
 
         return array_map(static function (array $row) use ($tables, $changes): Reservation {
-            $id = (string) $row['id'];
+            $id = string()->coerce($row['id']);
             $change = $changes[$id] ?? ['created_at' => null, 'username' => null, 'name' => null];
-            $changedBy = (string) ($change['name'] ?? '') !== '' ? $change['name'] : $change['username'];
+            $name = nullable(string())->coerce($change['name']);
+            $changedBy = $name === null || $name === '' ? nullable(string())->coerce($change['username']) : $name;
 
             return new Reservation(
                 Uuid::fromBytesToHex($id),
-                (int) $row['revision'],
-                Step::tryFrom((string) $row['last_step']),
-                (string) $row['state'],
-                (string) $row['day'],
+                int()->coerce($row['revision']),
+                $row['last_step'] === null ? null : Step::tryFrom(string()->coerce($row['last_step'])),
+                string()->coerce($row['state']),
+                string()->coerce($row['day']),
                 self::required($row['starts_at']),
                 self::required($row['ends_at']),
                 self::moment($row['freed_at']),
-                (int) $row['people'],
-                (string) $row['name'],
-                $row['phone'] === null ? null : (string) $row['phone'],
-                $row['note'] === null ? null : (string) $row['note'],
+                int()->coerce($row['people']),
+                string()->coerce($row['name']),
+                nullable(string())->coerce($row['phone']),
+                nullable(string())->coerce($row['note']),
                 $tables[$id] ?? [],
                 self::required($row['created_at']),
                 self::moment($change['created_at']),
-                $changedBy === null ? null : (string) $changedBy,
+                $changedBy,
             );
         }, $rows);
     }
@@ -507,13 +550,13 @@ final readonly class ReservationStore
     private static function table(array $row): DiningTable
     {
         return new DiningTable(
-            (string) $row['id'],
-            (string) $row['name'],
-            (string) $row['room_id'],
-            (string) $row['room_name'],
-            (int) $row['min_people'],
-            (int) $row['max_people'],
-            (bool) $row['active'],
+            string()->coerce($row['id']),
+            string()->coerce($row['name']),
+            string()->coerce($row['room_id']),
+            string()->coerce($row['room_name']),
+            int()->coerce($row['min_people']),
+            int()->coerce($row['max_people']),
+            bool()->coerce($row['active']),
         );
     }
 
@@ -531,7 +574,7 @@ final readonly class ReservationStore
 
     private static function required(mixed $stored): \DateTimeImmutable
     {
-        return new \DateTimeImmutable((string) $stored, new \DateTimeZone('UTC'));
+        return new \DateTimeImmutable(string()->coerce($stored), new \DateTimeZone('UTC'));
     }
 
     private static function stored(\DateTimeImmutable $moment): string

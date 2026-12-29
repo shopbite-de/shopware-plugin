@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace ShopBite\Reservation;
 
+use function Psl\Type\int;
+use function Psl\Type\string;
+
 /**
  * The settings of one restaurant: one row of `shopbite_reservation_settings`, which is also the
  * lock of its book (ReservationStore::locked()). Without a row the feature is off.
@@ -53,13 +56,13 @@ final readonly class ReservationSettings
             return new self();
         }
         /** @var Durations $durations */
-        $durations = json_decode((string) $row['durations'], true, 8, \JSON_THROW_ON_ERROR);
+        $durations = json_decode(string()->coerce($row['durations']), true, 8, \JSON_THROW_ON_ERROR);
 
         return new self(
-            (string) $row['mode'],
+            string()->coerce($row['mode']),
             $durations,
-            (int) $row['delete_after_days'],
-            (int) $row['tables_revision'],
+            int()->coerce($row['delete_after_days']),
+            int()->coerce($row['tables_revision']),
             ReservationStore::moment($row['last_deletion_at']),
             ReservationStore::moment($row['created_at']),
         );

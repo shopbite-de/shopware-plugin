@@ -87,12 +87,13 @@ final readonly class ReservationRoute
             $fields = new RequestFields($request->query->all(), ['day', 'until']);
             $day = self::day($fields, 'day');
             $until = $fields->has('until') ? self::day($fields, 'until') : $day;
-            $last = new \DateTimeImmutable($day)->modify('+' . (self::MAX_DAYS - 1) . ' days')->format('Y-m-d');
-            if ($until < $day || $until > $last) {
+            $utc = new \DateTimeZone('UTC');
+            $more = (int) new \DateTimeImmutable($day, $utc)->diff(new \DateTimeImmutable($until, $utc))->format('%r%a');
+            if ($more < 0 || $more >= self::MAX_DAYS) {
                 throw $fields->invalid('until', \sprintf('must not be before day, and at most %d days in all.', self::MAX_DAYS));
             }
 
-            return $this->book->days($salesChannelId, $timeZone, $day, $until, $context);
+            return $this->book->days($salesChannelId, $timeZone, $day, $more + 1, $context);
         });
     }
 
@@ -170,7 +171,7 @@ final readonly class ReservationRoute
 
     private static function day(RequestFields $fields, string $field): string
     {
-        $day = $fields->matching($field, '/^\d{4}-\d{2}-\d{2}$/D', 'must be a day like 2027-01-02.');
+        $day = $fields->matching($field, '/^2\d{3}-\d{2}-\d{2}$/D', 'must be a day like 2027-01-02.');
         [$year, $month, $date] = array_map(\intval(...), explode('-', $day));
 
         return checkdate($month, $date, $year) ? $day : throw $fields->invalid($field, 'must be a day like 2027-01-02.');

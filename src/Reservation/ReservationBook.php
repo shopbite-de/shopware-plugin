@@ -6,6 +6,7 @@ namespace ShopBite\Reservation;
 
 use Psr\Clock\ClockInterface;
 use ShopBite\BusinessHour\OpeningHours;
+use ShopBite\Reservation\Deletion\DeleteOldReservationsTask;
 use Shopware\Core\Framework\Context;
 use Shopware\Core\Framework\MessageQueue\ScheduledTask\Registry\TaskRegistry;
 use Shopware\Core\Framework\Uuid\Uuid;
@@ -63,13 +64,13 @@ final readonly class ReservationBook
         // Refuses a wrong body before anything is written.
         new ReservationSettings()->with($body);
         $now = $this->clock->now();
-        $this->store->createSettings($salesChannelId, $now);
         $this->store->locked($salesChannelId, function (ReservationSettings $settings) use ($salesChannelId, $body, $now): void {
             $this->store->writeSettings($salesChannelId, $settings->with($body), $now);
-        });
+        }, $now);
         // An update of the plugin that runs with the old container does not register new tasks. Then
-        // nothing would ever delete the guest data that is entered from now on.
-        if (\array_key_exists('reservations', $body)) {
+        // nothing would ever delete the guest data that is entered from now on. Only when it is
+        // missing: Shopware puts off every queued task of the shop when it registers them.
+        if (\array_key_exists('reservations', $body) && !$this->store->isScheduled(DeleteOldReservationsTask::getTaskName())) {
             $this->scheduledTasks->registerTasks();
         }
 
@@ -117,19 +118,20 @@ final readonly class ReservationBook
     }
 
     /**
-     * @param string $from  Y-m-d
-     * @param string $until Y-m-d, not before $from
+     * @param string       $from  Y-m-d
+     * @param positive-int $count how many days
      *
      * @return array<string, mixed>
      */
-    public function days(string $salesChannelId, \DateTimeZone $timeZone, string $from, string $until, Context $context): array
+    public function days(string $salesChannelId, \DateTimeZone $timeZone, string $from, int $count, Context $context): array
     {
         $settings = $this->settingsWhenOn($salesChannelId);
         $now = $this->clock->now();
         $first = new \DateTimeImmutable($from, $timeZone);
         $hours = $this->calendar->openingHours($salesChannelId, $timeZone, $first, $context);
         $days = [];
-        for ($day = $first; $day->format('Y-m-d') <= $until; $day = $day->modify('+1 day')) {
+        for ($index = 0; $index < $count; ++$index) {
+            $day = $first->modify('+' . $index . ' days');
             $days[] = [
                 'day' => $day->format('Y-m-d'),
                 'holiday' => $hours->isHoliday($day),
@@ -145,7 +147,7 @@ final readonly class ReservationBook
             'days' => $days,
             'reservations' => array_map(
                 static fn (Reservation $reservation): array => $reservation->toArray($timeZone, $now),
-                $this->store->ofDays($salesChannelId, $from, $until, $settings->keptSince($now)),
+                $this->store->ofDays($salesChannelId, $from, $first->modify('+' . ($count - 1) . ' days')->format('Y-m-d'), $settings->keptSince($now)),
             ),
         ];
     }
@@ -246,7 +248,10 @@ final readonly class ReservationBook
 
             throw $exception;
         }
-        $this->events->release();
+        // In the scope in which Shopware dispatches them: whoever listens may write with it.
+        $context->scope(Context::SYSTEM_SCOPE, function (): void {
+            $this->events->release();
+        });
 
         return $answer;
     }

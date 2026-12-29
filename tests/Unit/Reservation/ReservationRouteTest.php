@@ -1,0 +1,340 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ShopBite\Tests\Unit\Reservation;
+
+use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\UsesClass;
+use PHPUnit\Framework\Attributes\UsesNamespace;
+use PHPUnit\Framework\MockObject\MockObject;
+use PHPUnit\Framework\TestCase;
+use ShopBite\BusinessHour\BusinessHourCollection;
+use ShopBite\BusinessHour\OpeningHours;
+use ShopBite\Holiday\HolidayCollection;
+use ShopBite\Reservation\Api\ReservationRoute;
+use ShopBite\Reservation\DeferredEvents;
+use ShopBite\Reservation\ReservationBook;
+use ShopBite\Reservation\ReservationStates;
+use ShopBite\Reservation\ReservationStore;
+use ShopBite\Reservation\RestaurantCalendar;
+use ShopBite\Staff\BranchBinding;
+use ShopBite\Time\IsoInstant;
+use Shopware\Core\Framework\Api\Context\AdminApiSource;
+use Shopware\Core\Framework\Context;
+use Shopware\Core\Framework\DataAbstractionLayer\EntityRepository;
+use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
+use Shopware\Core\Framework\DataAbstractionLayer\Search\EntitySearchResult;
+use Shopware\Core\Framework\MessageQueue\ScheduledTask\Registry\TaskRegistry;
+use Shopware\Core\System\StateMachine\Aggregation\StateMachineState\StateMachineStateCollection;
+use Shopware\Core\System\StateMachine\StateMachineRegistry;
+use Symfony\Component\Clock\MockClock;
+use Symfony\Component\EventDispatcher\EventDispatcher;
+use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\Routing\Attribute\Route;
+
+/**
+ * The routes with everything behind them but the database: what is checked, and in which order.
+ */
+#[CoversClass(ReservationRoute::class)]
+#[CoversClass(ReservationBook::class)]
+#[UsesNamespace('ShopBite\Reservation')]
+#[UsesClass(BranchBinding::class)]
+#[UsesClass(OpeningHours::class)]
+#[UsesClass(IsoInstant::class)]
+#[AllowMockObjectsWithoutExpectations]
+class ReservationRouteTest extends TestCase
+{
+    private const string CHANNEL = '0190000000007000800000000000b001';
+    private const string OTHER_CHANNEL = '0190000000007000800000000000b002';
+    private const string USER = '0190000000007000800000000000a001';
+    private const string ID = '0190000000007000800000000000c001';
+    private const string NOW = '2027-01-02T18:00:00Z';
+
+    private string $mode = 'book';
+    private ?string $branch = null;
+    private bool $isTaskThere = true;
+    private string $endsAt = '2027-01-02 20:00:00.000';
+
+    private FakeConnection $connection;
+    private StateMachineRegistry&MockObject $stateMachine;
+    private TaskRegistry&MockObject $tasks;
+    private DeferredEvents $events;
+    private EventDispatcher $dispatcher;
+    private Context $context;
+    private ReservationRoute $route;
+
+    protected function setUp(): void
+    {
+        $this->connection = new FakeConnection($this->read(...));
+        $this->stateMachine = $this->createMock(StateMachineRegistry::class);
+        $this->tasks = $this->createMock(TaskRegistry::class);
+        $this->dispatcher = new EventDispatcher();
+        $this->events = new DeferredEvents($this->dispatcher);
+        $this->context = new Context(new AdminApiSource(self::USER));
+        $calendar = new RestaurantCalendar($this->connection, $this->nothing(new BusinessHourCollection()), $this->nothing(new HolidayCollection()));
+        $this->route = new ReservationRoute(
+            new ReservationBook(new ReservationStore($this->connection), $calendar, $this->stateMachine, $this->events, $this->tasks, new MockClock(self::NOW)),
+            new BranchBinding($this->connection),
+        );
+    }
+
+    public function testEveryRouteAsksForItsPrivilege(): void
+    {
+        $privileges = [];
+        foreach (new \ReflectionClass(ReservationRoute::class)->getMethods(\ReflectionMethod::IS_PUBLIC) as $method) {
+            foreach ($method->getAttributes(Route::class) as $attribute) {
+                $arguments = $attribute->getArguments();
+                $privileges[$arguments['methods'][0] . ' ' . $arguments['path']] = $arguments['defaults']['_acl'] ?? null;
+            }
+        }
+
+        self::assertSame([
+            'GET /settings' => ['shopbite_reservation_desk:read'],
+            'PATCH /settings' => ['shopbite_reservation_setup:update'],
+            'GET /tables' => ['shopbite_reservation_desk:read'],
+            'PUT /tables' => ['shopbite_reservation_setup:update'],
+            'GET ' => ['shopbite_reservation_desk:read'],
+            'GET /free-tables' => ['shopbite_reservation_desk:read'],
+            'POST ' => ['shopbite_reservation_desk:update'],
+            'POST /{id}/{step}' => ['shopbite_reservation_desk:update'],
+        ], $privileges);
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function routes(): iterable
+    {
+        yield 'settings' => ['settings'];
+        yield 'change settings' => ['changeSettings'];
+        yield 'tables' => ['tables'];
+        yield 'replace tables' => ['replaceTables'];
+        yield 'days' => ['days'];
+        yield 'free tables' => ['freeTables'];
+        yield 'enter' => ['enter'];
+        yield 'step' => ['step'];
+    }
+
+    #[DataProvider('routes')]
+    public function testOtherBranchIsRefusedBeforeAnythingIsRead(string $route): void
+    {
+        $this->branch = self::OTHER_CHANNEL;
+        $this->stateMachine->expects($this->never())->method('transition');
+
+        self::assertSame([403, 'SHOPBITE__BRANCH_ACCESS_DENIED'], self::seen($this->call($route)));
+        self::assertSame(['SELECT custom_fields FROM `user` WHERE id = :id'], $this->connection->statements);
+    }
+
+    #[DataProvider('routes')]
+    public function testOnlyTheSettingsAnswerWhileTheFeatureIsOff(string $route): void
+    {
+        $answers = \in_array($route, ['settings', 'changeSettings'], true);
+        $this->mode = 'off';
+        $this->stateMachine->expects($this->never())->method('transition');
+        $response = $this->call($route);
+
+        self::assertSame($answers ? [200, null] : [409, 'SHOPBITE__RESERVATIONS_OFF'], self::seen($response));
+        if (!$answers) {
+            self::assertSame([], $this->writes());
+            self::assertNull($this->connection->position('FROM shopbite_reservation r'));
+        }
+    }
+
+    #[DataProvider('routes')]
+    public function testNoAnswerIsCached(string $route): void
+    {
+        self::assertSame('no-store, private', $this->call($route)->headers->get('Cache-Control'));
+    }
+
+    public function testEventsComeAfterTheCommitInTheScopeOfTheStateMachine(): void
+    {
+        $this->stateMachine->method('transition')->willReturnCallback(function (): StateMachineStateCollection {
+            $this->events->dispatch(new \stdClass(), 'seated');
+
+            return new StateMachineStateCollection();
+        });
+        $heard = [];
+        $this->dispatcher->addListener('seated', function () use (&$heard): void {
+            $heard[] = [$this->context->getScope(), \in_array('COMMIT', $this->connection->statements, true)];
+        });
+        $this->call('step', step: 'seat');
+
+        self::assertSame([[Context::SYSTEM_SCOPE, true]], $heard);
+        self::assertSame(Context::USER_SCOPE, $this->context->getScope());
+    }
+
+    public function testNobodyHearsOfAStepThatFailed(): void
+    {
+        $this->stateMachine->method('transition')->willReturnCallback(function (): never {
+            $this->events->dispatch(new \stdClass(), 'seated');
+
+            throw new \RuntimeException('failed');
+        });
+        $this->dispatcher->addListener('seated', static fn () => self::fail('heard'));
+
+        try {
+            $this->call('step', step: 'seat');
+            self::fail('Nothing thrown.');
+        } catch (\RuntimeException $exception) {
+            self::assertSame('failed', $exception->getMessage());
+        }
+        $this->events->release();
+    }
+
+    /**
+     * Registering puts off every queued task of the shop (Shopware's TaskRegistry).
+     */
+    #[DataProvider('taskRows')]
+    public function testTasksAreRegisteredOnlyWhenTheDeletionIsMissing(bool $isThere, int $times): void
+    {
+        $this->isTaskThere = $isThere;
+        $this->tasks->expects($this->exactly($times))->method('registerTasks');
+
+        self::assertSame(200, $this->call('changeSettings')->getStatusCode());
+    }
+
+    /**
+     * @return iterable<string, array{bool, int}>
+     */
+    public static function taskRows(): iterable
+    {
+        yield 'there' => [true, 0];
+        yield 'missing' => [false, 1];
+    }
+
+    /**
+     * @param array{int, ?string} $expected
+     */
+    #[DataProvider('ranges')]
+    public function testDays(string $day, ?string $until, array $expected, int $count): void
+    {
+        $response = $this->route->days(self::CHANNEL, new Request(array_filter(['day' => $day, 'until' => $until])), $this->context);
+
+        self::assertSame($expected, self::seen($response));
+        self::assertCount($count, self::json($response)['days'] ?? []);
+    }
+
+    /**
+     * @return iterable<string, array{string, ?string, array{int, ?string}, int}>
+     */
+    public static function ranges(): iterable
+    {
+        $invalid = [400, 'SHOPBITE__RESERVATION_INVALID'];
+        yield 'one day' => ['2027-01-02', null, [200, null], 1];
+        yield '62 days, over a clock change' => ['2027-03-01', '2027-05-01', [200, null], 62];
+        yield '63 days' => ['2027-03-01', '2027-05-02', $invalid, 0];
+        yield 'backwards' => ['2027-01-02', '2027-01-01', $invalid, 0];
+        yield 'last day there is' => ['2999-12-31', null, [200, null], 1];
+        yield 'year 9999' => ['9999-10-31', '9999-12-31', $invalid, 0];
+        yield 'year 0001' => ['0001-01-01', null, $invalid, 0];
+    }
+
+    private function call(string $route, string $step = 'free'): JsonResponse
+    {
+        return match ($route) {
+            'settings' => $this->route->settings(self::CHANNEL, $this->context),
+            'changeSettings' => $this->route->changeSettings(self::CHANNEL, self::body(['reservations' => 'book']), $this->context),
+            'tables' => $this->route->tables(self::CHANNEL, $this->context),
+            'replaceTables' => $this->route->replaceTables(self::CHANNEL, self::body(['revision' => 0, 'rooms' => []]), $this->context),
+            'days' => $this->route->days(self::CHANNEL, new Request(['day' => '2027-01-02']), $this->context),
+            'freeTables' => $this->route->freeTables(self::CHANNEL, new Request(['reservationId' => self::ID]), $this->context),
+            'enter' => $this->route->enter(self::CHANNEL, self::body(['attemptId' => 'attempt-1', 'people' => 2, 'startsAt' => '2027-01-02T20:00:00Z', 'name' => 'Anna Muster']), $this->context),
+            'step' => $this->route->step(self::CHANNEL, self::ID, $step, self::body(['revision' => 3]), $this->context),
+            default => self::fail('No such route.'),
+        };
+    }
+
+    /**
+     * One restaurant with two tables and one reservation: seated, or confirmed when it ends at 21:00 or 20:00.
+     *
+     * @param array<array-key, mixed> $parameters
+     */
+    private function read(string $sql, array $parameters): mixed
+    {
+        $table = static fn (string $id): array => ['id' => $id, 'name' => 'T', 'room_id' => 'r', 'room_name' => 'R', 'min_people' => '1', 'max_people' => '4', 'active' => '1'];
+        $isOver = $this->endsAt < '2027-01-02 18:00:00.000';
+
+        return match (true) {
+            str_contains($sql, 'SELECT custom_fields') => json_encode(['shopbite_sales_channel_ids' => $this->branch === null ? [] : [$this->branch]], \JSON_THROW_ON_ERROR),
+            str_contains($sql, 'FROM sales_channel ') => ['id' => $parameters['id']],
+            str_contains($sql, 'SELECT * FROM shopbite_reservation_settings') => [
+                'mode' => $this->mode,
+                'durations' => '[{"upToPeople":null,"minutes":120}]',
+                'delete_after_days' => '30',
+                'tables_revision' => '1',
+                'last_deletion_at' => null,
+                'created_at' => '2027-01-01 00:00:00.000',
+            ],
+            str_contains($sql, 'FROM scheduled_task') => $this->isTaskThere ? '1' : null,
+            str_contains($sql, 'SELECT r.*') => [[
+                'id' => hex2bin(self::ID),
+                'revision' => '3',
+                'last_step' => null,
+                'state' => $isOver ? ReservationStates::SEATED : ReservationStates::CONFIRMED,
+                'day' => '2027-01-02',
+                'starts_at' => '2027-01-02 16:00:00.000',
+                'ends_at' => $this->endsAt,
+                'freed_at' => null,
+                'people' => '2',
+                'name' => 'Anna Muster',
+                'phone' => null,
+                'note' => null,
+                'created_at' => '2027-01-01 00:00:00.000',
+            ]],
+            str_contains($sql, 'SELECT a.reservation_id') => [['reservation_id' => hex2bin(self::ID), ...$table('0190000000007000800000000000d001')]],
+            str_contains($sql, 'AS room_name') => [$table('0190000000007000800000000000d001'), $table('0190000000007000800000000000d002')],
+            default => null,
+        };
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function writes(): array
+    {
+        return array_values(array_filter($this->connection->statements, static fn (string $sql): bool => preg_match('/^(INSERT|UPDATE|DELETE)/', $sql) === 1));
+    }
+
+    /**
+     * @template T of BusinessHourCollection|HolidayCollection
+     *
+     * @param T $collection
+     *
+     * @return EntityRepository<T>
+     */
+    private function nothing(BusinessHourCollection|HolidayCollection $collection): EntityRepository
+    {
+        $repository = $this->createStub(EntityRepository::class);
+        $repository->method('search')->willReturn(new EntitySearchResult('entity', 0, $collection, null, new Criteria(), Context::createDefaultContext()));
+
+        return $repository;
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     */
+    private static function body(array $body): Request
+    {
+        return new Request([], $body);
+    }
+
+    /**
+     * @return array{int, ?string}
+     */
+    private static function seen(JsonResponse $response): array
+    {
+        return [$response->getStatusCode(), self::json($response)['errors'][0]['code'] ?? null];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function json(JsonResponse $response): array
+    {
+        return json_decode((string) $response->getContent(), true, 32, \JSON_THROW_ON_ERROR);
+    }
+}
