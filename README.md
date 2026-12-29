@@ -20,6 +20,7 @@ The ShopBite plugin extends Shopware 6 with specialized features tailored for th
     - Receipt print type processing for specialized fulfillment workflows.
     - Ordering window: a cart validator blocks Store API orders while ordering is paused for the sales channel (switched off with `isCheckoutEnabled`, or a timed pause is running, see [Backoffice roles and accounts](#backoffice-roles-and-accounts)), on holidays and when no opening interval of today ends after now plus the lead time of the cart's shipping method (orders for later today are allowed, intervals past midnight count). Time zone: the sales channel's business time zone (Shopware 6.7.13+), else Europe/Berlin. Cart error keys: `shopbite-ordering-paused`, `shopbite-ordering-holiday`, `shopbite-ordering-closed`. An order that only these errors refuse is answered by `/store-api/checkout/order` with HTTP 400, code `CHECKOUT__CART_INVALID` and the keys in `detail` and `meta.parameters.errors`, and is logged as a notice. When a cart error of Shopware or another plugin blocks the order too, the answer is Shopware's own: same code, HTTP 500, logged as critical.
 - **Orders for later days**: off by default; with it on, a guest orders up to 14 days ahead, also while the restaurant is closed, see [Orders for later days](#orders-for-later-days).
+- **Table reservations**: off by default; rooms, tables and a reservation book for the staff in the backoffice, see [Table reservations](#table-reservations).
 - **Delivery and pickup**: each shipping method carries its fulfillment (custom field) and lead time (its Shopware delivery time), see [Delivery and pickup](#delivery-and-pickup).
 - **Main variant**: `/store-api/product/{id}` names the main variant set for a product with variants in `extensions.shopbiteMainVariant` (`{"id": "<variant id>"}`, or `{"id": null}` when none is set or available), because Shopware answers with an arbitrary cheapest variant without saying so.
 - **Headless Optimized**: Designed from the ground up to work with the ShopBite Nuxt storefront and the Shopware Store API.
@@ -62,8 +63,8 @@ Install and update also create two ACL roles with fixed ids for the [ShopBite ba
 
 | Role | May |
 | --- | --- |
-| `ShopBite Management` | menu, prices, variants, extras and extras groups, sections, SEO, opening hours, orders (73 privileges) |
-| `ShopBite Personal` | today's orders, done/cancel, pausing online orders, lead times, opening hours read only (17 privileges) |
+| `ShopBite Management` | menu, prices, variants, extras and extras groups, sections, SEO, opening hours, orders, table reservations with rooms, tables and settings (76 privileges) |
+| `ShopBite Personal` | today's orders, done/cancel, pausing online orders, lead times, opening hours read only, table reservations (19 privileges) |
 
 Ordering on/off and the lead times go through `GET/PATCH /api/_action/shopbite/settings/{salesChannelId}`, guarded by the plugin privileges `shopbite_settings:read` and `shopbite_settings:update`. Neither role has `system_config:*` rights. `GET /api/_action/shopbite/settings` lists all sales channels (`{"channels": {"<id>": <read>}}`). A read returns:
 
@@ -174,6 +175,244 @@ An order for a later day gets two custom fields (set `shopbite_order_set`, date 
 | `shopbite_print_at` | when the receipt is to be printed: 06:00 (time zone of the shop) on the day the service opens, so on Friday for 00:30 in Friday's 18:00–02:00. Lead time plus 60 minutes before the wished moment if that is earlier (breakfast, open at night). Never before the order is placed |
 
 Only the plugin writes them on orders of the Store API; values from a request are dropped. An order of today has neither.
+
+## Table reservations
+
+The reservation book of a restaurant: rooms, tables and reservations that the staff enters, kept in the [ShopBite backoffice](https://github.com/shopbite-de/backoffice). Guests see nothing of it: there is no Store API route, and no mail is sent. It is off by default and switched on per sales channel with the setting `reservations`.
+
+The plugin decides, the client only shows: which table is free, which one fits best, what is within the opening hours and which step is possible.
+
+### Routes
+
+Admin API, all below `/api/_action/shopbite/reservations/{salesChannelId}`. Ids are 32 hexadecimal characters in lower case.
+
+| Route | Privilege | |
+| --- | --- | --- |
+| `GET /settings` | `shopbite_reservation_desk:read` | setting, length of a visit, deletion |
+| `PATCH /settings` | `shopbite_reservation_setup:update` | change them |
+| `GET /tables` | `shopbite_reservation_desk:read` | rooms and tables |
+| `PUT /tables` | `shopbite_reservation_setup:update` | replace them |
+| `GET ?day=YYYY-MM-DD` | `shopbite_reservation_desk:read` | the reservations of a day |
+| `GET /free-tables` | `shopbite_reservation_desk:read` | the free tables for a visit, the best one first |
+| `POST /` (without the slash) | `shopbite_reservation_desk:update` | a new entry |
+| `POST /{id}/cancel`, `/seat`, `/no-show`, `/free`, `/move` | `shopbite_reservation_desk:update` | a step of an entry |
+
+`ShopBite Personal` has the two `shopbite_reservation_desk` privileges, `ShopBite Management` also `shopbite_reservation_setup:update`. Neither role has a privilege on the entity `shopbite_reservation`, so Shopware's search, sync and state machine routes answer 403. Search and sync refuse it to administrators and integrations too. A user bound to branches gets 403 for every other sales channel.
+
+A plugin without this feature answers 404 without a `code` of the plugin. Ask `GET /settings` to find out whether the feature is there and switched on.
+
+Moments in a request are ISO 8601 **with an offset** (else 400); seconds are cut off. Answers give them in the time zone of the restaurant (business time zone of the sales channel, Shopware 6.7.13+, else Europe/Berlin), e.g. `2027-01-02T19:00:00+01:00`. Bodies are JSON; an unknown field is a 400.
+
+### Settings
+
+`GET /settings` works while the feature is off, too:
+
+```json
+{
+  "reservations": "book",
+  "durations": [
+    {"upToPeople": 2, "minutes": 90},
+    {"upToPeople": 4, "minutes": 120},
+    {"upToPeople": 8, "minutes": 150},
+    {"upToPeople": null, "minutes": 180}
+  ],
+  "deleteAfterDays": 30,
+  "deletion": {"lastRunAt": "2026-12-29T03:00:12+01:00", "overdue": false}
+}
+```
+
+- `reservations`: `off` (default) or `book` (the staff keeps the book). More values may follow; treat an unknown one as `book`.
+- `durations`: how long a visit takes by number of people, 1 to 10 steps with ascending `upToPeople`, the last one with `null` for everybody else; 15 to 720 minutes. A change counts for new entries only. The values above are the default.
+- `deleteAfterDays`: 1 to 365, default 30. See [Deletion](#deletion).
+- `deletion.lastRunAt`: when the deletion last ran for this sales channel, `null` when it never did. `deletion.overdue`: it has not run for two days, so Shopware's scheduled tasks do not work. Show a warning then.
+
+`PATCH /settings` takes any of `reservations`, `durations` and `deleteAfterDays` and answers with the new settings. Switching off keeps tables and reservations; they are still deleted when their time has come.
+
+With `off` every other route below answers 409 `SHOPBITE__RESERVATIONS_OFF`.
+
+### Rooms and tables
+
+`GET /tables`, in the order of the restaurant:
+
+```json
+{
+  "revision": 4,
+  "rooms": [
+    {
+      "id": "0b1c0e3f6a5b4f0e8f0d1c2b3a495867",
+      "name": "Main room",
+      "active": true,
+      "tables": [
+        {"id": "7f0f3c1d2e4b4a5c9d8e7f6a5b4c3d2e", "name": "T1", "minPeople": 1, "maxPeople": 2, "active": true, "upcoming": 3},
+        {"id": "1a2b3c4d5e6f4a7b8c9d0e1f2a3b4c5d", "name": "T2", "minPeople": 2, "maxPeople": 4, "active": false, "upcoming": 0}
+      ]
+    }
+  ]
+}
+```
+
+`upcoming` is the number of reservations to come (confirmed, or seated and not over yet).
+
+`PUT /tables` takes the same body without `upcoming` and replaces everything: the order of the lists is the order of the restaurant, and a room or table that is missing is deleted. The client makes the ids of new rooms and tables, so the same request sent twice changes nothing twice. `revision` is the one last read (`0` when there is nothing yet). The answer is the new `GET /tables`.
+
+- A table with reservations to come cannot be deleted: 409 `SHOPBITE__RESERVATION_TABLE_IN_USE`, `meta.tables` names them, and nothing is changed. Switch it off instead (`active: false`): it gets no new reservations and keeps those it has. A room that is switched off switches off its tables.
+- Somebody else changed the tables meanwhile: 409 `SHOPBITE__RESERVATION_TABLES_CHANGED`, `meta.present` is the present `GET /tables`.
+- At most 30 rooms and 300 tables, names of 1 to 64 characters, 1 to 500 people, `minPeople` not above `maxPeople`.
+
+### A reservation
+
+Every answer about a reservation has this shape:
+
+```json
+{
+  "id": "5d1f0c9b8a7e4d6c9b8a7f6e5d4c3b2a",
+  "revision": 1,
+  "state": "confirmed",
+  "day": "2027-01-02",
+  "startsAt": "2027-01-02T19:00:00+01:00",
+  "endsAt": "2027-01-02T21:00:00+01:00",
+  "freedAt": null,
+  "people": 4,
+  "name": "Anna Muster",
+  "phone": "+49 123 456789",
+  "note": "Window, if possible",
+  "tables": [{"id": "1a2b3c4d5e6f4a7b8c9d0e1f2a3b4c5d", "name": "T2", "roomId": "0b1c0e3f6a5b4f0e8f0d1c2b3a495867", "roomName": "Main room"}],
+  "createdAt": "2026-12-29T17:20:03+01:00",
+  "stateChangedAt": null,
+  "stateChangedBy": null,
+  "steps": ["cancel", "seat", "move"]
+}
+```
+
+- `state`: `confirmed`, `seated`, `no_show` or `cancelled`. More states may follow.
+- `day`: the day whose service the visit belongs to. 00:30 in Friday's 18:00–02:00 is Friday's.
+- `endsAt`: planned end, start plus the length of the visit.
+- `freedAt`: when the staff freed the table, only with `seated`.
+- `phone`, `note`: `null` when not given. `tables` can be empty for a past, cancelled or missed reservation whose table was deleted.
+- `stateChangedAt`, `stateChangedBy`: the last change of the state and the name of the user who made it, from Shopware's state machine history; `null` before the first change, and the name also for an integration.
+- `steps`: the steps that are possible now. Show buttons only for these.
+
+### The reservations of a day
+
+`GET ?day=2027-01-02`, with `&until=2027-01-10` for several days (at most 62, e.g. to list what a new holiday affects):
+
+```json
+{
+  "timeZone": "Europe/Berlin",
+  "days": [
+    {
+      "day": "2027-01-02",
+      "holiday": false,
+      "services": [{"opensAt": "2027-01-02T17:00:00+01:00", "closesAt": "2027-01-02T22:00:00+01:00"}]
+    }
+  ],
+  "reservations": []
+}
+```
+
+`reservations` holds all states, sorted by start. `services` are the opening hours of the day, also on a holiday, when no entry is possible. A holiday or new opening hours entered later cancel nothing: the reservations of that day stay in the list.
+
+### Free tables
+
+`GET /free-tables?people=4&startsAt=2027-01-02T19:00:00%2B01:00` for a new entry. For an entry that is to be moved or seated add `reservationId`: its own tables count as free then, and `people` and `startsAt` may be left out.
+
+```json
+{
+  "day": "2027-01-02",
+  "startsAt": "2027-01-02T19:00:00+01:00",
+  "endsAt": "2027-01-02T21:00:00+01:00",
+  "suggestedTableIds": ["1a2b3c4d5e6f4a7b8c9d0e1f2a3b4c5d"],
+  "freeTables": [
+    {"id": "1a2b3c4d5e6f4a7b8c9d0e1f2a3b4c5d", "name": "T2", "roomId": "0b1c0e3f6a5b4f0e8f0d1c2b3a495867", "roomName": "Main room", "minPeople": 2, "maxPeople": 4, "fits": true},
+    {"id": "7f0f3c1d2e4b4a5c9d8e7f6a5b4c3d2e", "name": "T1", "roomId": "0b1c0e3f6a5b4f0e8f0d1c2b3a495867", "roomName": "Main room", "minPeople": 1, "maxPeople": 2, "fits": false}
+  ]
+}
+```
+
+`suggestedTableIds` is the smallest free table that fits: `people` lies between `minPeople` and `maxPeople`, fewest empty seats, then the order of the restaurant. It is empty when no single table fits. `freeTables` has the fitting ones first, the best at the top, then the others for a group that needs several. The answer reserves nothing. A time that an entry would be refused for is refused here with the same error.
+
+### A new entry
+
+`POST`:
+
+```json
+{
+  "attemptId": "b1f7c1de-3f0c-4a55-9b57-0f8f0f1f2a3b",
+  "people": 4,
+  "startsAt": "2027-01-02T19:00:00+01:00",
+  "name": "Anna Muster",
+  "phone": "+49 123 456789",
+  "note": "Window, if possible",
+  "tableIds": ["1a2b3c4d5e6f4a7b8c9d0e1f2a3b4c5d"]
+}
+```
+
+| Field | |
+| --- | --- |
+| `attemptId` | 8 to 64 characters `A-Z a-z 0-9 _ -`, made once per entry form and sent again with every retry |
+| `people` | 1 to 500 |
+| `startsAt` | within the opening hours (up to a minute before closing) and not on a holiday, at most 366 days ahead. A time that has passed is accepted while the visit would still last, for guests who are already there |
+| `name` | 1 to 100 characters |
+| `phone` | optional, up to 40 characters |
+| `note` | optional, up to 200 characters. Do not ask for health data such as allergies |
+| `tableIds` | optional, 1 to 20. Without it the entry gets the suggested table. The tables must be free and active; whether they are large enough is up to the staff |
+
+201 with the reservation. The same `attemptId` again stores nothing and answers 200 with the stored reservation **as it is now**, whatever else the body says; so make a new `attemptId` for another entry, and when the staff changes the form after an unanswered request, compare the answer with it.
+
+### Steps
+
+`POST /{id}/<step>` with the `revision` of the reservation the staff saw; the answer is 200 with the reservation:
+
+| Step | Body | |
+| --- | --- | --- |
+| `cancel` | `{"revision": 1}` | |
+| `seat` | `{"revision": 1, "tableIds"?: [...]}` | the guests are here, `tableIds` when they sit elsewhere |
+| `no-show` | `{"revision": 1}` | from the start of the visit on. On a seated reservation it takes back a wrong tap on `seat` |
+| `free` | `{"revision": 2}` | the guests have left, the table is free from now on |
+| `move` | `{"revision": 1, "startsAt"?: "...", "tableIds"?: [...]}` | at least one of both. Without `tableIds` the tables stay, and it is refused when one is taken at the new time. The length of the visit stays |
+
+| Step | `confirmed` | `seated` | `seated`, freed | `no_show` | `cancelled` |
+| --- | --- | --- | --- | --- | --- |
+| `cancel` | `cancelled` | 409 | 409 | 409 | same |
+| `seat` | `seated` | same | same | `seated`, if the tables are free | 409 |
+| `no-show` | `no_show`, before the start 409 | `confirmed` again | 409 | same | 409 |
+| `free` | 409 | freed | same | 409 | 409 |
+| `move` | time and tables | tables only, a new time is 409 | 409 | 409 | 409 |
+
+A step that has already happened answers 200 with the present reservation and changes nothing, so repeat it after a lost answer with the same body. When the reservation has changed since `revision` in another way, the step is refused with 409 `SHOPBITE__RESERVATION_CHANGED` and `meta.reservation`, the present one: show it and let the staff decide again.
+
+A table is taken from the start of a `confirmed` or `seated` reservation to its planned end or until it is freed. One that starts when another ends is possible.
+
+### Errors
+
+`{"errors": [{"status": "409", "code": "...", "detail": "...", "meta": {...}}]}`. `detail` is English and for developers; it never contains guest data.
+
+| Status | Code | When, `meta` |
+| --- | --- | --- |
+| 400 | `SHOPBITE__RESERVATION_INVALID` | a field is missing, unknown or not allowed; `meta.field` |
+| 400 | `SHOPBITE__RESERVATION_CLOSED` | the start is outside the opening hours |
+| 400 | `SHOPBITE__RESERVATION_HOLIDAY` | the start is on a holiday |
+| 400 | `SHOPBITE__RESERVATION_OVER` | the visit would be over already |
+| 400 | `SHOPBITE__RESERVATION_TOO_FAR` | the start is more than 366 days ahead |
+| 403 | `SHOPBITE__BRANCH_ACCESS_DENIED` | the sales channel is not one of the user's branches |
+| 403 | `FRAMEWORK__MISSING_PRIVILEGE_ERROR` | the user lacks the privilege (Shopware) |
+| 404 | `SHOPBITE__SALES_CHANNEL_NOT_FOUND` | |
+| 404 | `SHOPBITE__RESERVATION_NOT_FOUND` | unknown, of another sales channel, or past its deletion period |
+| 409 | `SHOPBITE__RESERVATIONS_OFF` | the setting is `off` |
+| 409 | `SHOPBITE__RESERVATION_TABLE_TAKEN` | a named table is taken, switched off or gone; `meta.tableIds` (these), `meta.suggestedTableIds`, `meta.freeTables` |
+| 409 | `SHOPBITE__RESERVATION_NO_TABLE` | no single free table fits; `meta.suggestedTableIds` (empty), `meta.freeTables` |
+| 409 | `SHOPBITE__RESERVATION_CHANGED` | changed since the `revision`; `meta.reservation` |
+| 409 | `SHOPBITE__RESERVATION_STEP_NOT_POSSIBLE` | not in this state; `meta.reservation` |
+| 409 | `SHOPBITE__RESERVATION_NOT_STARTED` | `no-show` before the start; `meta.reservation` |
+| 409 | `SHOPBITE__RESERVATION_TABLE_IN_USE` | a table with reservations to come would be deleted; `meta.tables` (`id`, `name`, `upcoming`) |
+| 409 | `SHOPBITE__RESERVATION_TABLES_CHANGED` | the tables changed since the `revision`; `meta.present` |
+| 503 | `SHOPBITE__RESERVATION_BUSY` | other requests held the book for more than five seconds; nothing is stored, send the same request again |
+
+### Deletion
+
+The scheduled task `shopbite.reservation.delete_old` deletes reservations once a day: `deleteAfterDays` days after the planned end of the visit, a cancelled one that many days after it was cancelled if that is earlier. It deletes the whole reservation, its tables and its state history. From that moment on no route shows it any more, also when the task has not run. The task needs Shopware's scheduled tasks and message workers (`bin/console scheduled-task:list` shows it, `scheduled-task:register` or setting `reservations` adds it when an update of the plugin did not), and runs with `reservations: off` too. Backups of the database are outside its reach.
+
+Uninstalling without *keep user data* removes all tables, reservations and their state machine.
 
 ## Minimum order value
 

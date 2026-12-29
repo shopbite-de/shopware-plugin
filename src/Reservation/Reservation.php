@@ -1,0 +1,74 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ShopBite\Reservation;
+
+/**
+ * A stored reservation as the plugin's routes read it.
+ *
+ * Holds guest data (name, phone, note): never put it, or values of it, into a log or an exception.
+ */
+final readonly class Reservation
+{
+    /**
+     * @param string             $day      the day whose service it belongs to, Y-m-d
+     * @param list<DiningTable>  $tables
+     */
+    public function __construct(
+        public string $id,
+        public int $revision,
+        public ?Step $lastStep,
+        public string $state,
+        public string $day,
+        public \DateTimeImmutable $startsAt,
+        public \DateTimeImmutable $endsAt,
+        public ?\DateTimeImmutable $freedAt,
+        public int $people,
+        public string $name,
+        public ?string $phone,
+        public ?string $note,
+        public array $tables,
+        public \DateTimeImmutable $createdAt,
+        public ?\DateTimeImmutable $stateChangedAt,
+        public ?string $stateChangedBy,
+    ) {
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function tableIds(): array
+    {
+        return array_map(static fn (DiningTable $table): string => $table->id, $this->tables);
+    }
+
+    /**
+     * The shape of the README.
+     *
+     * @return array<string, mixed>
+     */
+    public function toArray(\DateTimeZone $timeZone, \DateTimeImmutable $now): array
+    {
+        $local = static fn (?\DateTimeImmutable $moment): ?string => $moment?->setTimezone($timeZone)->format(\DATE_ATOM);
+
+        return [
+            'id' => $this->id,
+            'revision' => $this->revision,
+            'state' => $this->state,
+            'day' => $this->day,
+            'startsAt' => $local($this->startsAt),
+            'endsAt' => $local($this->endsAt),
+            'freedAt' => $local($this->freedAt),
+            'people' => $this->people,
+            'name' => $this->name,
+            'phone' => $this->phone,
+            'note' => $this->note,
+            'tables' => array_map(static fn (DiningTable $table): array => $table->toReference(), $this->tables),
+            'createdAt' => $local($this->createdAt),
+            'stateChangedAt' => $local($this->stateChangedAt),
+            'stateChangedBy' => $this->stateChangedBy,
+            'steps' => ReservationSteps::possible($this, $now),
+        ];
+    }
+}

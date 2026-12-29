@@ -1,0 +1,226 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ShopBite\Tests\Unit\Reservation;
+
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\UsesClass;
+use PHPUnit\Framework\TestCase;
+use ShopBite\Reservation\DiningTable;
+use ShopBite\Reservation\Reservation;
+use ShopBite\Reservation\ReservationStates;
+use ShopBite\Reservation\ReservationSteps;
+use ShopBite\Reservation\Step;
+use ShopBite\Reservation\StepDecision;
+use ShopBite\Reservation\StepRequest;
+
+/**
+ * The table of states and events in the doc comment of ReservationSteps, cell by cell.
+ */
+#[CoversClass(ReservationSteps::class)]
+#[UsesClass(Reservation::class)]
+#[UsesClass(StepRequest::class)]
+#[UsesClass(DiningTable::class)]
+class ReservationStepsTest extends TestCase
+{
+    private const string START = '2027-01-02T19:00:00+01:00';
+    private const string OTHER_TIME = '2027-01-02T20:00:00+01:00';
+    private const string BEFORE = '2027-01-02T18:59:59+01:00';
+    private const string DURING = '2027-01-02T19:00:00+01:00';
+
+    /** The revision of the stored reservation. */
+    private const int PRESENT = 5;
+
+    /**
+     * Column => step => decision for a request that saw the present revision.
+     *
+     * @return iterable<string, array{string, Step, StepDecision}>
+     */
+    public static function cells(): iterable
+    {
+        $apply = StepDecision::Apply;
+        $same = StepDecision::Same;
+        $no = StepDecision::NotPossible;
+        $table = [
+            //           confirmed, seated, freed, no_show, cancelled
+            'cancel' => [$apply, $no, $no, $no, $same],
+            'seat' => [$apply, $same, $same, $apply, $no],
+            'no-show' => [$apply, $apply, $no, $same, $no],
+            'free' => [$no, $apply, $same, $no, $no],
+            'move' => [$apply, $no, $no, $no, $no],
+        ];
+        foreach ($table as $step => $cells) {
+            foreach (['confirmed', 'seated', 'freed', 'no_show', 'cancelled'] as $index => $column) {
+                yield $step . ' when ' . $column => [$column, Step::from($step), $cells[$index]];
+            }
+        }
+    }
+
+    #[DataProvider('cells')]
+    public function testTable(string $column, Step $step, StepDecision $expected): void
+    {
+        $request = new StepRequest($step, self::PRESENT, $step === Step::Move ? new \DateTimeImmutable(self::OTHER_TIME) : null);
+
+        self::assertSame($expected, $this->decide(self::reservation($column), $request));
+    }
+
+    public function testEveryStateAndStepOfTheStateMachineIsInTheTable(): void
+    {
+        $possible = [];
+        foreach ([ReservationStates::CONFIRMED, ReservationStates::SEATED, ReservationStates::NO_SHOW, ReservationStates::CANCELLED] as $state) {
+            foreach (Step::cases() as $step) {
+                if ($step->transition($state) !== null && $this->decide(self::reservation($state), new StepRequest($step, self::PRESENT)) === StepDecision::Apply) {
+                    $possible[] = $step->transition($state) . ' ' . $state;
+                }
+            }
+        }
+        $transitions = array_map(static fn (array $transition): string => $transition[0] . ' ' . $transition[1], ReservationStates::TRANSITIONS);
+
+        self::assertEqualsCanonicalizing($transitions, $possible);
+    }
+
+    public function testNoActionLeadsToAStateItStartsFrom(): void
+    {
+        // Shopware's registry would take it as already done there and change nothing.
+        foreach (ReservationStates::TRANSITIONS as [$action, , $to]) {
+            self::assertNotContains([$action, $to], array_map(static fn (array $transition): array => [$transition[0], $transition[1]], ReservationStates::TRANSITIONS));
+        }
+    }
+
+    public function testNobodyIsMissingBeforeTheVisitBegins(): void
+    {
+        $request = new StepRequest(Step::NoShow, self::PRESENT);
+
+        self::assertSame(StepDecision::NotStarted, $this->decide(self::reservation('confirmed'), $request, self::BEFORE));
+        self::assertSame(StepDecision::Apply, $this->decide(self::reservation('confirmed'), $request, self::DURING));
+        // A wrong tap on "seat" is taken back at any time.
+        self::assertSame(StepDecision::Apply, $this->decide(self::reservation('seated'), $request, self::BEFORE));
+    }
+
+    public function testSeatedGuestsChangeTheTableButNotTheTime(): void
+    {
+        self::assertSame(StepDecision::Apply, $this->decide(self::reservation('seated'), self::move(tables: ['b'])));
+        self::assertSame(StepDecision::Apply, $this->decide(self::reservation('seated'), self::move(self::START, ['b'])));
+        self::assertSame(StepDecision::NotPossible, $this->decide(self::reservation('seated'), self::move(self::OTHER_TIME, ['b'])));
+        self::assertSame(StepDecision::NotPossible, $this->decide(self::reservation('freed'), self::move(tables: ['b'])));
+    }
+
+    /**
+     * The request that was carried out as revision 5, sent again because its answer was lost.
+     *
+     * @return iterable<string, array{Reservation, StepRequest}>
+     */
+    public static function repeatedRequests(): iterable
+    {
+        $seen = self::PRESENT - 1;
+        yield 'cancel' => [self::reservation('cancelled', Step::Cancel), new StepRequest(Step::Cancel, $seen)];
+        yield 'seat' => [self::reservation('seated', Step::Seat), new StepRequest(Step::Seat, $seen)];
+        yield 'seat at other tables' => [self::reservation('seated', Step::Seat, ['a', 'b']), new StepRequest(Step::Seat, $seen, null, ['b', 'a'])];
+        yield 'no-show' => [self::reservation('no_show', Step::NoShow), new StepRequest(Step::NoShow, $seen)];
+        yield 'no-show that took back seated' => [self::reservation('confirmed', Step::NoShow), new StepRequest(Step::NoShow, $seen)];
+        yield 'free' => [self::reservation('freed', Step::Free), new StepRequest(Step::Free, $seen)];
+        yield 'move to a time' => [self::reservation('confirmed', Step::Move), self::move(self::START, revision: $seen)];
+        yield 'move to a table' => [self::reservation('confirmed', Step::Move, ['b']), self::move(tables: ['b'], revision: $seen)];
+        yield 'move of seated guests' => [self::reservation('seated', Step::Move, ['b']), self::move(tables: ['b'], revision: $seen)];
+    }
+
+    #[DataProvider('repeatedRequests')]
+    public function testLostAnswerChangesNothingTwice(Reservation $reservation, StepRequest $request): void
+    {
+        self::assertSame(StepDecision::Same, $this->decide($reservation, $request));
+    }
+
+    /**
+     * Requests that saw an older revision and want something else than what is there now.
+     *
+     * @return iterable<string, array{Reservation, StepRequest}>
+     */
+    public static function lateRequests(): iterable
+    {
+        yield 'cancel, but the guests have come' => [self::reservation('seated', Step::Seat), new StepRequest(Step::Cancel, 4)];
+        yield 'seat, but it is cancelled' => [self::reservation('cancelled', Step::Cancel), new StepRequest(Step::Seat, 4)];
+        yield 'seat arrives after the wrong tap was taken back' => [self::reservation('confirmed', Step::NoShow), new StepRequest(Step::Seat, 3)];
+        yield 'no-show arrives after the undo and a move' => [self::reservation('confirmed', Step::Move), new StepRequest(Step::NoShow, 3)];
+        yield 'an older no-show after the undo' => [self::reservation('confirmed', Step::NoShow), new StepRequest(Step::NoShow, 3)];
+        yield 'move arrives after another move' => [self::reservation('confirmed', Step::Move), self::move(self::OTHER_TIME, revision: 3)];
+        yield 'two people move to different tables' => [self::reservation('confirmed', Step::Move, ['b']), self::move(tables: ['c'], revision: 4)];
+        yield 'free, but seated was taken back' => [self::reservation('confirmed', Step::NoShow), new StepRequest(Step::Free, 4)];
+        yield 'a revision from the future' => [self::reservation('confirmed'), new StepRequest(Step::Cancel, 6)];
+    }
+
+    #[DataProvider('lateRequests')]
+    public function testLateRequestNeverUndoesANewerStep(Reservation $reservation, StepRequest $request): void
+    {
+        self::assertSame(StepDecision::Changed, $this->decide($reservation, $request));
+    }
+
+    public function testSecondNoShowWithThePresentRevisionIsANewStep(): void
+    {
+        // Seated by mistake, taken back, and now the guests really do not come.
+        self::assertSame(StepDecision::Apply, $this->decide(self::reservation('confirmed', Step::NoShow), new StepRequest(Step::NoShow, self::PRESENT)));
+    }
+
+    /**
+     * @param list<string> $expected
+     */
+    #[DataProvider('possibleSteps')]
+    public function testPossibleSteps(string $column, string $now, array $expected): void
+    {
+        self::assertSame($expected, ReservationSteps::possible(self::reservation($column), new \DateTimeImmutable($now)));
+    }
+
+    /**
+     * @return iterable<string, array{string, string, list<string>}>
+     */
+    public static function possibleSteps(): iterable
+    {
+        yield 'confirmed, before' => ['confirmed', self::BEFORE, ['cancel', 'seat', 'move']];
+        yield 'confirmed, from the start on' => ['confirmed', self::DURING, ['cancel', 'seat', 'no-show', 'move']];
+        yield 'seated' => ['seated', self::DURING, ['no-show', 'free', 'move']];
+        yield 'freed' => ['freed', self::DURING, []];
+        yield 'no-show' => ['no_show', self::DURING, ['seat']];
+        yield 'cancelled' => ['cancelled', self::DURING, []];
+    }
+
+    private function decide(Reservation $reservation, StepRequest $request, string $now = self::DURING): StepDecision
+    {
+        return ReservationSteps::decide($reservation, $request, new \DateTimeImmutable($now));
+    }
+
+    /**
+     * @param list<string>|null $tables
+     */
+    private static function move(?string $startsAt = null, ?array $tables = null, int $revision = self::PRESENT): StepRequest
+    {
+        return new StepRequest(Step::Move, $revision, $startsAt === null ? null : new \DateTimeImmutable($startsAt), $tables);
+    }
+
+    /**
+     * @param list<string> $tables
+     */
+    private static function reservation(string $column, ?Step $lastStep = null, array $tables = ['a']): Reservation
+    {
+        $start = new \DateTimeImmutable(self::START);
+
+        return new Reservation(
+            'id',
+            self::PRESENT,
+            $lastStep,
+            $column === 'freed' ? ReservationStates::SEATED : $column,
+            '2027-01-02',
+            $start,
+            $start->modify('+2 hours'),
+            $column === 'freed' ? $start->modify('+1 hour') : null,
+            4,
+            'Anna Muster',
+            null,
+            null,
+            array_map(static fn (string $id): DiningTable => new DiningTable($id, 'T', 'r', 'R', 1, 4, true), $tables),
+            $start->modify('-1 day'),
+            null,
+            null,
+        );
+    }
+}
