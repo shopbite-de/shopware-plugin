@@ -21,7 +21,8 @@ use ShopBite\Holiday\HolidayCollection;
  * only says what is past, what is today and what is too soon. The day of a
  * moment is the day its service opened: 00:30 in Friday's 18:00–02:00 is
  * Friday's. A service up to 24:00 goes on in one that opens at 00:00 the next
- * day, as the storefront joins them. First match, top down:
+ * day, as the storefront joins them, unless it opened at 00:00 itself. First
+ * match, top down:
  *
  * | # | wished moment                                   | decision                      |
  * | - | ----------------------------------------------- | ----------------------------- |
@@ -44,9 +45,11 @@ use ShopBite\Holiday\HolidayCollection;
  *
  * - A moment in two services is accepted when one of them takes it, else the
  *   earlier one gives the reason.
- * - A holiday closes the services that open on it, to their end after midnight.
- *   One of the day before still runs into it, but only for orders placed
- *   before midnight: on a holiday nothing is taken for today (3), as without a
+ * - A holiday closes the opening hours that begin on it, to their end after
+ *   midnight. Hours entered as two rows (18:00–24:00 and 00:00–01:30 the next
+ *   day) are closed only up to midnight: the second row begins the day after.
+ *   Hours that began the day before still run into it, but only for orders
+ *   placed before midnight: on a holiday nothing is taken for today (3), as without a
  *   wished moment.
  * - Row 2 leaves the grace to a lead time below GRACE_MINUTES: such an order
  *   may be wished for up to a few minutes ago.

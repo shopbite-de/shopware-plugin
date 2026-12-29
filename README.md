@@ -150,7 +150,7 @@ POST /store-api/checkout/order
 {"shopbiteWishedAt": "2026-11-20T18:30:00+01:00", "customerComment": "..."}
 ```
 
-Without the field (or with `null`) nothing changes: the order is for today and checked against now. With it the plugin checks the wished moment instead of now, so an order for a later day goes through while the restaurant is closed. It has to lie in the opening hours of its day, no earlier than opening time plus the lead time of the cart's shipping method, and not on a holiday. The hours after midnight belong to the day whose service they end. Pausing ordering stops orders for later days too. A moment of today is checked as well and then leaves the order as it is without the field.
+Without the field (or with `null`) nothing changes: the order is for today and checked against now. With it the plugin checks the wished moment instead of now, so an order for a later day goes through while the restaurant is closed. It has to lie in the opening hours of its day and not on a holiday: today from opening time on, but no sooner than now plus the lead time of the cart's shipping method, on a later day from opening time plus that lead time. The hours after midnight belong to the day whose service they end. Pausing ordering stops orders for later days too. A moment of today is checked as well and then leaves the order as it is without the field.
 
 A refused moment is answered like a closed restaurant: HTTP 400, code `CHECKOUT__CART_INVALID`, one of these keys in `detail` and `meta.parameters.errors`:
 
@@ -161,7 +161,7 @@ A refused moment is answered like a closed restaurant: HTTP 400, code `CHECKOUT_
 | `shopbite-ordering-wish-too-soon` | is today, but before now plus the lead time (5 minutes of grace) |
 | `shopbite-ordering-wish-too-far` | is on a day beyond `preorderDays`, with 0 on any later day |
 | `shopbite-ordering-wish-holiday` | is on a holiday |
-| `shopbite-ordering-wish-closed` | is outside the opening hours of its day, or before opening plus lead time |
+| `shopbite-ordering-wish-closed` | is outside the opening hours of its day, or on a later day before opening plus lead time |
 | `shopbite-ordering-paused` | any: ordering is paused |
 
 The field counts only for the request that carries it: the cart keeps nothing of it, and `/store-api/checkout/cart` goes on naming what is true now (`shopbite-ordering-closed`).

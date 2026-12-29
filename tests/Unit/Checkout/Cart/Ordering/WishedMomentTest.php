@@ -126,6 +126,7 @@ class WishedMomentTest extends TestCase
         yield 'tomorrow is a holiday' => ['2026-11-20 20:00', '2026-11-21 00:30', 0, self::TODAY, ['2026-11-21']];
         yield 'tomorrow night, within its lead time after midnight' => ['2026-11-19 20:00', '2026-11-21 00:10', 1, self::LATER];
         yield 'after midnight' => ['2026-11-21 00:10', '2026-11-21 01:00', 0, self::TODAY];
+        yield 'a holiday closes its own row only' => ['2026-11-19 20:00', '2026-11-21 01:00', 2, self::LATER, ['2026-11-20']];
     }
 
     /**
@@ -146,6 +147,21 @@ class WishedMomentTest extends TestCase
         self::assertDecision(self::TODAY, $window->decide(self::berlin('2026-11-16 23:20'), self::berlin('2026-11-17 00:00'), 0));
         self::assertDecision(OrderingWindow::WISH_TOO_FAR, $window->decide(self::berlin('2026-11-16 23:50'), self::berlin('2026-11-17 00:30'), 0));
         self::assertDecision(self::LATER, $window->decide(self::berlin('2026-11-16 23:50'), self::berlin('2026-11-17 00:30'), 1));
+    }
+
+    public function testDayOpenFromMidnightIsNotJoinedWithTheNext(): void
+    {
+        $window = self::window([[1, '00:00', '24:00'], [2, '00:00', '02:00']]);
+
+        self::assertDecision(OrderingWindow::WISH_TOO_FAR, $window->decide(self::berlin('2026-11-16 12:00'), self::berlin('2026-11-17 01:00'), 0));
+    }
+
+    public function testEarlierOfTwoServicesGivesTheReason(): void
+    {
+        // Friday's service is a holiday's, Saturday's is over the limit
+        $window = self::window([[5, '18:00', '02:00'], [6, '00:30', '03:00']], holidays: ['2026-11-20']);
+
+        self::assertDecision(OrderingWindow::WISH_HOLIDAY, $window->decide(self::berlin('2026-11-18 12:00'), self::berlin('2026-11-21 00:45'), 2));
     }
 
     public function testLeadTimeIsThatOfTheShippingMethod(): void
@@ -200,6 +216,16 @@ class WishedMomentTest extends TestCase
         $now = new \DateTimeImmutable('2027-03-27T12:00:00+01:00');
         self::assertDecision(self::TODAY, $window->decide($now, new \DateTimeImmutable('2027-03-28T03:30:00+02:00'), 0));
         self::assertDecision(OrderingWindow::WISH_CLOSED, $window->decide($now, new \DateTimeImmutable('2027-03-28T03:31:00+02:00'), 1));
+    }
+
+    public function testClosingTimeInTheHalfHourThatComesTwice(): void
+    {
+        // Lord Howe Island sets the clock back from 02:00 to 01:30
+        $window = self::window([[6, '18:00', '01:45']], timeZone: 'Australia/Lord_Howe');
+        $now = new \DateTimeImmutable('2027-04-03T12:00:00+11:00');
+
+        self::assertDecision(self::TODAY, $window->decide($now, new \DateTimeImmutable('2027-04-04T01:45:00+10:30'), 0));
+        self::assertDecision(OrderingWindow::WISH_CLOSED, $window->decide($now, new \DateTimeImmutable('2027-04-04T01:46:00+10:30'), 1));
     }
 
     public function testOpeningTimeInTheHourThatComesTwice(): void
