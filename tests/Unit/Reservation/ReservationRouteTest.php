@@ -65,6 +65,8 @@ class ReservationRouteTest extends TestCase
     private bool $isActive = true;
     private int $people = 2;
     private bool $isBigTableThere = false;
+    /** @var non-empty-list<string> the tables of the reservation */
+    private array $ownTables = [self::TABLE_1];
     /** @var list<array<string, ?string>> tables taken by others */
     private array $uses = [];
     private string $endsAt = '2027-01-02 20:00:00.000';
@@ -344,6 +346,7 @@ class ReservationRouteTest extends TestCase
             ['name' => 'Anna Beispiel', 'phone' => '0123', 'note' => 'Child seat'],
         ];
         yield 'phone and note removed' => [['people' => 1, 'phone' => null, 'note' => ' '], ['people' => 1, 'phone' => null, 'note' => null, 'ends_at' => '2027-01-02 18:00:00.000']];
+        yield 'only the note removed' => [['note' => null], ['note' => null]];
         yield 'more people stay longer' => [['people' => 3], ['people' => 3, 'ends_at' => '2027-01-02 21:00:00.000']];
         yield 'the same number keeps its length, whatever the settings say now' => [['people' => 2, 'name' => 'Anna Beispiel'], ['people' => 2, 'name' => 'Anna Beispiel']];
         yield 'another table' => [['tableIds' => [self::TABLE_2]], []];
@@ -486,6 +489,31 @@ class ReservationRouteTest extends TestCase
         self::assertSame(200, $this->change(['people' => 5, 'tableIds' => [self::TABLE_1]])->getStatusCode());
     }
 
+    public function testTheTablesForMorePeopleAreFreeForTheLongerVisit(): void
+    {
+        // The next visit at the big table begins when this one would have ended.
+        $this->isBigTableThere = true;
+        $this->durations = '[{"upToPeople":null,"minutes":300}]';
+        $this->uses = [self::use(self::TABLE_2, 'confirmed', '2027-01-02 20:00:00.000', '2027-01-02 22:00:00.000')];
+        $refused = $this->change(['people' => 5]);
+
+        self::assertSame([409, 'SHOPBITE__RESERVATION_NO_TABLE'], self::seen($refused));
+        $meta = self::json($refused)['errors'][0]['meta'];
+        self::assertSame([[], [self::TABLE_1]], [$meta['suggestedTableIds'], array_column($meta['freeTables'], 'id')]);
+        // Its own visit takes no table from it.
+        $uses = $this->connection->position('AS table_id');
+        self::assertNotNull($uses);
+        self::assertSame(self::ID, bin2hex($this->connection->parameters[$uses]['except']));
+    }
+
+    public function testSeatsOfAllTablesCount(): void
+    {
+        $this->ownTables = [self::TABLE_1, self::TABLE_2];
+
+        self::assertSame(200, $this->change(['people' => 8])->getStatusCode());
+        self::assertSame([409, 'SHOPBITE__RESERVATION_NO_TABLE'], self::seen($this->change(['people' => 9])));
+    }
+
     public function testNobodyNeedsAnotherTableForFewerPeople(): void
     {
         $this->people = 9;
@@ -539,7 +567,6 @@ class ReservationRouteTest extends TestCase
         self::assertSame('2027-01-02T21:00:00+01:00', $endsAt(['people' => '3']));
         self::assertSame('2027-01-02T21:00:00+01:00', $endsAt(['people' => '2', 'step' => 'change']));
         self::assertSame('2027-01-02T22:00:00+01:00', $endsAt(['people' => '3', 'step' => 'change']));
-        self::assertSame([400, 'SHOPBITE__RESERVATION_INVALID'], self::seen($this->route->freeTables(self::CHANNEL, new Request(['step' => 'change']), $this->context)));
         self::assertSame([400, 'SHOPBITE__RESERVATION_INVALID'], self::seen($this->route->freeTables(self::CHANNEL, new Request(['reservationId' => self::ID, 'step' => 'move']), $this->context)));
     }
 
@@ -549,6 +576,28 @@ class ReservationRouteTest extends TestCase
         $hours->setUniqueIdentifier('saturday');
         $hours->assign(['dayOfWeek' => 6, 'openingTime' => '00:00', 'closingTime' => '24:00']);
         $this->hours->add($hours);
+    }
+
+    public function testFreeTablesForAStepNeedTheReservation(): void
+    {
+        $this->openOnSaturday();
+        foreach (['seat', 'change'] as $step) {
+            $response = $this->route->freeTables(self::CHANNEL, new Request(['step' => $step, 'people' => '2', 'startsAt' => '2027-01-02T20:00:00Z']), $this->context);
+
+            self::assertSame([400, 'SHOPBITE__RESERVATION_INVALID'], self::seen($response));
+            self::assertSame('reservationId', self::json($response)['errors'][0]['meta']['field']);
+        }
+    }
+
+    public function testOnlySeatingNeedsTheTableFromNowOn(): void
+    {
+        $this->startsAt = '2027-01-02 20:00:00.000';
+        $this->endsAt = '2027-01-02 22:00:00.000';
+        $this->uses = [self::use(self::TABLE_1, 'confirmed', '2027-01-02 18:30:00.000', '2027-01-02 19:30:00.000')];
+        $free = fn (string $step): array => array_column(self::json($this->route->freeTables(self::CHANNEL, new Request(['reservationId' => self::ID, 'step' => $step]), $this->context))['freeTables'], 'id');
+
+        self::assertSame([self::TABLE_1, self::TABLE_2], $free('change'));
+        self::assertSame([self::TABLE_2], $free('seat'));
     }
 
     /**
@@ -620,11 +669,11 @@ class ReservationRouteTest extends TestCase
                 'freed_at' => null,
                 'people' => (string) $this->people,
                 'name' => 'Anna Muster',
-                'phone' => null,
-                'note' => null,
+                'phone' => '0456',
+                'note' => 'Window',
                 'created_at' => '2027-01-01 00:00:00.000',
             ]],
-            str_contains($sql, 'SELECT a.reservation_id') => [['reservation_id' => hex2bin(self::ID), ...$table(self::TABLE_1)]],
+            str_contains($sql, 'SELECT a.reservation_id') => array_map(static fn (string $id): array => ['reservation_id' => hex2bin(self::ID), ...$table($id)], $this->ownTables),
             str_contains($sql, 'AS room_name') => [$table(self::TABLE_1), $table(self::TABLE_2)],
             default => null,
         };
