@@ -203,7 +203,15 @@
             <argument type="service" id="ShopBite\Fulfillment\ShippingMethodLeadTimes"/>
             <argument type="service" id="shopbite_business_hour.repository"/>
             <argument type="service" id="shopbite_holiday.repository"/>
+            <argument type="service" id="ShopBite\Checkout\Cart\Ordering\WishedMoments"/>
             <tag name="shopware.cart.validator"/>
+        </service>
+
+        <!-- Orders for a later day: the wished moment of the order request, checked by the validator above -->
+        <service id="ShopBite\Checkout\Cart\Ordering\WishedMoments"/>
+        <service id="ShopBite\Checkout\Cart\Ordering\PreorderSubscriber">
+            <argument type="service" id="ShopBite\Checkout\Cart\Ordering\WishedMoments"/>
+            <tag name="kernel.event_subscriber"/>
         </service>
 
         <!-- Orders refused only by the validator above are answered with HTTP 400, not 500 -->

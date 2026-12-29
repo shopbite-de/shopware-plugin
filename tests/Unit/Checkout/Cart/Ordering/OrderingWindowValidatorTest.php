@@ -16,6 +16,7 @@ use ShopBite\BusinessHour\BusinessHourEntity;
 use ShopBite\Checkout\Cart\Ordering\OrderingClosedError;
 use ShopBite\Checkout\Cart\Ordering\OrderingWindow;
 use ShopBite\Checkout\Cart\Ordering\OrderingWindowValidator;
+use ShopBite\Checkout\Cart\Ordering\WishedMoments;
 use ShopBite\Fulfillment\MinuteDeliveryTimes;
 use ShopBite\Fulfillment\ShippingMethodFulfillment;
 use ShopBite\Fulfillment\ShippingMethodLeadTimes;
@@ -51,6 +52,7 @@ use Shopware\Core\System\SystemConfig\SystemConfigService;
 #[CoversClass(OrderingWindowValidator::class)]
 #[CoversClass(OrderingClosedError::class)]
 #[UsesClass(RestaurantSettings::class)]
+#[UsesClass(WishedMoments::class)]
 #[UsesClass(ShippingMethodFulfillment::class)]
 #[UsesClass(ShippingMethodLeadTimes::class)]
 #[AllowMockObjectsWithoutExpectations]
@@ -246,6 +248,7 @@ class OrderingWindowValidatorTest extends TestCase
             new ShippingMethodLeadTimes($this->createStub(EntityRepository::class), $deliveryTimes, $this->createStub(Connection::class), new MinuteDeliveryTimes($this->createStub(Connection::class))),
             $this->businessHours,
             $this->holidays,
+            new WishedMoments(),
             $clock,
         );
 
