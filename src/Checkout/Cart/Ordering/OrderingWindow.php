@@ -143,7 +143,7 @@ final readonly class OrderingWindow
                     ? $this->refusalForToday($today, $serviceDay, $wishedAt < $earliest)
                     : $this->refusalForLater($serviceDay, $daysAhead > $preorderDays, $wishedAt->getTimestamp() < $opens->getTimestamp() + 60 * $this->deliveryMinutes);
                 if ($reason === null) {
-                    return $daysAhead <= 0 ? WishDecision::today() : WishDecision::later(Preorder::of($wishedAt, $this->deliveryMinutes, $now));
+                    return $daysAhead <= 0 ? WishDecision::today() : WishDecision::later(Preorder::of($wishedAt, $serviceDay, $this->deliveryMinutes, $now));
                 }
                 $refusal ??= $reason;
             }

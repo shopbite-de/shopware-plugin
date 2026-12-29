@@ -20,8 +20,8 @@
             <name>preorderDays</name>
             <label>Orders for later days (days ahead)</label>
             <label lang="de-DE">Vorbestellungen (Tage im Voraus)</label>
-            <helpText>For how many days after today guests can order: 0 = only for today, 1 = today and tomorrow, at most 14. Such orders are possible while the shop is closed, too. The receipt prints an hour before the kitchen has to start. Needs a receipt printer and a backoffice that know orders for later days, otherwise the receipt prints at once.</helpText>
-            <helpText lang="de-DE">Für wie viele Tage nach heute Gäste bestellen können: 0 = nur für heute, 1 = heute und morgen, höchstens 14. Das geht auch, während geschlossen ist. Der Bon druckt eine Stunde, bevor die Küche anfangen muss. Bondrucker und Backoffice müssen Vorbestellungen kennen, sonst druckt der Bon sofort.</helpText>
+            <helpText>For how many days after today guests can order: 0 = only for today, 1 = today and tomorrow, at most 14. Such orders are possible while the shop is closed, too. The receipt prints at 6:00 on the wished day, or an hour before the kitchen has to start if that is earlier. Needs a receipt printer and a backoffice that know orders for later days, otherwise the receipt prints at once.</helpText>
+            <helpText lang="de-DE">Für wie viele Tage nach heute Gäste bestellen können: 0 = nur für heute, 1 = heute und morgen, höchstens 14. Das geht auch, während geschlossen ist. Der Bon druckt um 6:00 Uhr am gewünschten Tag oder, wenn das früher ist, eine Stunde, bevor die Küche anfangen muss. Bondrucker und Backoffice müssen Vorbestellungen kennen, sonst druckt der Bon sofort.</helpText>
             <defaultValue>0</defaultValue>
             <min>0</min>
             <max>14</max>

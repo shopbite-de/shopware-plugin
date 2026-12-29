@@ -125,8 +125,8 @@ class PreorderPlacementTest extends TestCase
      */
     public static function leadTimes(): iterable
     {
-        yield 'delivery' => [45, '2026-11-19T16:45:00+01:00'];
-        yield 'pickup' => [15, '2026-11-19T17:15:00+01:00'];
+        yield 'delivery' => [45, '2026-11-19T06:00:00+01:00'];
+        yield 'pickup' => [15, '2026-11-19T06:00:00+01:00'];
     }
 
     #[DataProvider('leadTimes')]
@@ -286,7 +286,7 @@ class PreorderPlacementTest extends TestCase
 
         $this->clock->modify('2026-11-18T11:00:00+00:00');
         $order = $this->place($this->context(), ['shopbiteWishedAt' => self::TOMORROW], converted: ['customFields' => $forged] + self::CONVERTED);
-        static::assertSame(['other' => 1, 'shopbite_wished_at' => self::TOMORROW, 'shopbite_print_at' => '2026-11-19T17:00:00+01:00'], $order['customFields']);
+        static::assertSame(['other' => 1, 'shopbite_wished_at' => self::TOMORROW, 'shopbite_print_at' => '2026-11-19T06:00:00+01:00'], $order['customFields']);
     }
 
     public function testEditedOrderKeepsItsFields(): void
