@@ -3,7 +3,7 @@
  * date of `start` to the date of `end` in the time zone of the sales channel.
  */
 
-/** OrderingWindowValidator::DEFAULT_TIME_ZONE, for sales channels without a business time zone. */
+/** OpeningHours::DEFAULT_TIME_ZONE, for sales channels without a business time zone. */
 const DEFAULT_TIME_ZONE = 'Europe/Berlin';
 
 export function shopTimeZone(salesChannel) {

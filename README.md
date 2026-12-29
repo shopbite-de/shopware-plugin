@@ -294,7 +294,7 @@ Every answer about a reservation has this shape:
 
 ### The reservations of a day
 
-`GET ?day=2027-01-02`, with `&until=2027-01-10` for several days (at most 62, e.g. to list what a new holiday affects):
+`GET ?day=2027-01-02`, with `&until=2027-01-10` for several days (at most 62, years 2000 to 2999, e.g. to list what a new holiday affects):
 
 ```json
 {
@@ -410,7 +410,7 @@ A table is taken from the start of a `confirmed` or `seated` reservation to its 
 
 ### Deletion
 
-The scheduled task `shopbite.reservation.delete_old` deletes reservations once a day: `deleteAfterDays` days after the planned end of the visit, a cancelled one that many days after it was cancelled if that is earlier. It deletes the whole reservation, its tables and its state history. From that moment on no route shows it any more, also when the task has not run. The task needs Shopware's scheduled tasks and message workers (`bin/console scheduled-task:list` shows it, `scheduled-task:register` or setting `reservations` adds it when an update of the plugin did not), and runs with `reservations: off` too. Backups of the database are outside its reach.
+The scheduled task `shopbite.reservation.delete_old` deletes reservations once a day: `deleteAfterDays` days after the planned end of the visit, a cancelled one that many days after it was cancelled if that is earlier. It deletes the whole reservation, its tables and its state history. From that moment on no route shows it any more, also when the task has not run. The task needs Shopware's scheduled tasks and message workers (`bin/console scheduled-task:list` shows it, `scheduled-task:register` or setting `reservations` adds it when an update of the plugin did not), and runs with `reservations: off` too. **Nothing is deleted while the plugin is deactivated, or after an uninstall that keeps the user data**: guest data then stays in the database until the plugin is active again or uninstalled without *keep user data*. Backups of the database are outside its reach.
 
 Uninstalling without *keep user data* removes all tables, reservations and their state machine.
 
