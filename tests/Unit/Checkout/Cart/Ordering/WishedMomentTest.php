@@ -258,11 +258,11 @@ class WishedMomentTest extends TestCase
      */
     public static function writtenValues(): iterable
     {
-        yield 'delivery in 45 minutes' => ['2026-11-18T12:00:00+01:00', '2026-11-19T18:30:00+01:00', 45, '2026-11-19T18:30:00+01:00', '2026-11-19T16:45:00+01:00', '2026-11-19'];
-        yield 'pickup in 15 minutes' => ['2026-11-18T12:00:00+01:00', '2026-11-19T18:30:00+01:00', 15, '2026-11-19T18:30:00+01:00', '2026-11-19T17:15:00+01:00', '2026-11-19'];
-        yield 'offset of the client' => ['2026-11-18T12:00:00+01:00', '2026-11-20T04:30:00+11:00', 15, '2026-11-19T18:30:00+01:00', '2026-11-19T17:15:00+01:00', '2026-11-19'];
-        yield 'after midnight: the day the guest eats' => ['2026-11-18T12:00:00+01:00', '2026-11-21T00:30:00+01:00', 30, '2026-11-21T00:30:00+01:00', '2026-11-20T23:00:00+01:00', '2026-11-21'];
-        yield 'over a clock change: real minutes' => ['2027-03-26T12:00:00+01:00', '2027-03-28T03:30:00+02:00', 30, '2027-03-28T03:30:00+02:00', '2027-03-28T01:00:00+01:00', '2027-03-28'];
+        yield 'delivery in 45 minutes' => ['2026-11-18T12:00:00+01:00', '2026-11-19T18:30:00+01:00', 45, '2026-11-19T18:30:00+01:00', '2026-11-19T06:00:00+01:00', '2026-11-19'];
+        yield 'pickup in 15 minutes' => ['2026-11-18T12:00:00+01:00', '2026-11-19T18:30:00+01:00', 15, '2026-11-19T18:30:00+01:00', '2026-11-19T06:00:00+01:00', '2026-11-19'];
+        yield 'offset of the client' => ['2026-11-18T12:00:00+01:00', '2026-11-20T04:30:00+11:00', 15, '2026-11-19T18:30:00+01:00', '2026-11-19T06:00:00+01:00', '2026-11-19'];
+        yield 'after midnight: the day the guest eats' => ['2026-11-18T12:00:00+01:00', '2026-11-21T00:30:00+01:00', 30, '2026-11-21T00:30:00+01:00', '2026-11-20T06:00:00+01:00', '2026-11-21'];
+        yield 'after midnight over a clock change' => ['2027-03-26T12:00:00+01:00', '2027-03-28T03:30:00+02:00', 30, '2027-03-28T03:30:00+02:00', '2027-03-27T06:00:00+01:00', '2027-03-28'];
     }
 
     #[DataProvider('writtenValues')]
@@ -274,6 +274,71 @@ class WishedMomentTest extends TestCase
         static::assertNotNull($preorder);
         static::assertSame(['shopbite_wished_at' => $expectedWish, 'shopbite_print_at' => $expectedPrint], $preorder->customFields());
         static::assertSame($expectedDay . ' 16:00:00.000', $preorder->shippingDate());
+    }
+
+    /**
+     * The table in the comment of Preorder. Times without an offset are Berlin's; the clock goes
+     * forward on 28 March 2027 and back on 25 October 2026, both Sundays.
+     *
+     * @return iterable<string, array{0: string, 1: string, 2: int, 3: list<array{int, string, string}>, 4: ?string, 5?: list<string>}>
+     */
+    public static function printTimes(): iterable
+    {
+        $aroundTheClock = array_map(static fn (int $day): array => [$day, '00:00', '24:00'], range(1, 7));
+
+        yield '1: first opening of the day' => ['2026-11-15 12:00', '2026-11-16 12:00', 30, self::WEEK, '2026-11-16T06:00:00+01:00'];
+        yield '1: second opening of the day' => ['2026-11-15 12:00', '2026-11-16 19:00', 30, self::WEEK, '2026-11-16T06:00:00+01:00'];
+        yield '1: placed a minute before midnight' => ['2026-11-18 23:59', '2026-11-19 18:00', 30, self::WEEK, '2026-11-19T06:00:00+01:00'];
+        yield '1: placed after midnight in the service of last night' => ['2026-11-20 00:10', '2026-11-21 19:00', 30, self::WEEK, '2026-11-21T06:00:00+01:00'];
+        yield '1: two weeks ahead' => ['2026-11-16 12:00', '2026-11-30 12:00', 30, self::WEEK, '2026-11-30T06:00:00+01:00'];
+        yield '1: lead time of six hours' => ['2026-11-18 12:00', '2026-11-19 20:00', 360, [[4, '10:00', '22:00']], '2026-11-19T06:00:00+01:00'];
+        yield '1: the clock goes back that night' => ['2026-10-24 12:00', '2026-10-25 12:00', 30, [[7, '11:00', '22:00']], '2026-10-25T06:00:00+01:00'];
+        yield '1: the clock goes forward that night' => ['2027-03-27 12:00', '2027-03-28 12:00', 30, [[7, '11:00', '22:00']], '2027-03-28T06:00:00+02:00'];
+
+        yield '2: after midnight, the service of the day before' => ['2026-11-18 12:00', '2026-11-21 00:30', 30, self::WEEK, '2026-11-20T06:00:00+01:00'];
+        yield '2: after midnight, hours entered as two rows' => ['2026-11-18 12:00', '2026-11-21 00:30', 30, [[5, '18:00', '24:00'], [6, '00:00', '01:30']], '2026-11-20T06:00:00+01:00'];
+        yield '2: after midnight, the clock goes back' => ['2026-10-23 12:00', '2026-10-25 02:15', 30, [[6, '18:00', '03:30']], '2026-10-24T06:00:00+02:00'];
+
+        yield '3: open from 05:00, first moment' => ['2026-11-18 12:00', '2026-11-19 05:30', 30, [[4, '05:00', '12:00']], '2026-11-19T04:00:00+01:00'];
+        yield '3: a minute before both are the same' => ['2026-11-18 12:00', '2026-11-19 07:29', 30, [[4, '05:00', '12:00']], '2026-11-19T05:59:00+01:00'];
+        yield '3: both are the same' => ['2026-11-18 12:00', '2026-11-19 07:30', 30, [[4, '05:00', '12:00']], '2026-11-19T06:00:00+01:00'];
+        yield '1: open from 05:00, a minute later' => ['2026-11-18 12:00', '2026-11-19 07:31', 30, [[4, '05:00', '12:00']], '2026-11-19T06:00:00+01:00'];
+        yield '3: open from 06:30' => ['2026-11-18 12:00', '2026-11-19 07:00', 30, [[4, '06:30', '12:00']], '2026-11-19T05:30:00+01:00'];
+        yield '3: lead time of four hours' => ['2026-11-18 12:00', '2026-11-19 10:00', 240, $aroundTheClock, '2026-11-19T05:00:00+01:00'];
+        yield '3: lead time of a day, the evening before' => ['2026-11-18 12:00', '2026-11-20 00:00', 1440, [[4, '00:00', '24:00']], '2026-11-18T23:00:00+01:00'];
+        yield '3: after midnight, the day before is a holiday' => ['2026-11-18 12:00', '2026-11-21 00:30', 30, [[5, '18:00', '24:00'], [6, '00:00', '01:30']], '2026-11-20T23:00:00+01:00', ['2026-11-20']];
+        yield '3: the clock goes back, real minutes' => ['2026-10-24 12:00', '2026-10-25 03:30', 30, [[7, '00:00', '05:00']], '2026-10-25T02:00:00+01:00'];
+        yield '3: the clock goes forward, real minutes' => ['2027-03-27 12:00', '2027-03-28 03:30', 30, [[7, '00:00', '05:00']], '2027-03-28T01:00:00+01:00'];
+
+        yield '4: due before it was placed' => ['2026-11-18 23:50:20', '2026-11-19 00:30', 30, $aroundTheClock, '2026-11-18T23:50:20+01:00'];
+        yield '4: due before it was placed, lead time of a day' => ['2026-11-18 23:30', '2026-11-20 00:00', 1440, [[4, '00:00', '24:00']], '2026-11-18T23:30:00+01:00'];
+
+        yield '5: placed after midnight for the same morning' => ['2026-11-19 00:10', '2026-11-19 08:00', 30, [[4, '05:00', '12:00']], null];
+        yield '5: placed after midnight for the same evening' => ['2026-11-21 00:10', '2026-11-21 18:00', 30, self::WEEK, null];
+        yield '5: placed in the evening for after midnight' => ['2026-11-20 20:00', '2026-11-21 00:30', 30, self::WEEK, null];
+    }
+
+    /**
+     * @param list<array{int, string, string}> $hours
+     * @param list<string>                     $holidays
+     */
+    #[DataProvider('printTimes')]
+    public function testWhenTheReceiptIsDue(string $now, string $wishedAt, int $leadTime, array $hours, ?string $expected, array $holidays = []): void
+    {
+        $decision = self::window($hours, $leadTime, $holidays)->decide(self::berlin($now), self::berlin($wishedAt), 14);
+
+        static::assertNull($decision->refusal);
+        static::assertSame($expected, $decision->preorder?->customFields()['shopbite_print_at'] ?? null);
+    }
+
+    public function testReceiptIsDueInTheMorningOfTheShop(): void
+    {
+        $window = self::window(self::WEEK, timeZone: 'America/New_York');
+
+        // 19:00 on Thursday in New York is Friday in UTC and in Berlin
+        $preorder = $window->decide(new \DateTimeImmutable('2026-11-18T17:00:00Z'), new \DateTimeImmutable('2026-11-20T00:00:00Z'), 1)->preorder;
+
+        static::assertSame('2026-11-19T06:00:00-05:00', $preorder?->customFields()['shopbite_print_at'] ?? null);
     }
 
     public function testReceiptIsDueAtOnceWhenItsTimeHasPassed(): void

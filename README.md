@@ -171,7 +171,7 @@ An order for a later day gets two custom fields (set `shopbite_order_set`, date 
 | Custom field | Value |
 | --- | --- |
 | `shopbite_wished_at` | the wished moment |
-| `shopbite_print_at` | when the receipt is to be printed: lead time plus 60 minutes earlier, at the earliest when the order is placed |
+| `shopbite_print_at` | when the receipt is to be printed: 06:00 (time zone of the shop) on the day the service opens, so on Friday for 00:30 in Friday's 18:00–02:00. Lead time plus 60 minutes before the wished moment if that is earlier (breakfast, open at night). Never before the order is placed |
 
 Only the plugin writes them on orders of the Store API; values from a request are dropped. An order of today has neither.
 
