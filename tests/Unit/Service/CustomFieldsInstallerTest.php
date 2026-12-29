@@ -105,6 +105,28 @@ class CustomFieldsInstallerTest extends TestCase
         $this->installer->install($context);
     }
 
+    /**
+     * Read by the order printer and the backoffice. As a date Shopware answers them as ISO 8601
+     * with an offset, whatever is stored.
+     */
+    public function testFieldsOfAnOrderForALaterDayAreDates(): void
+    {
+        $sets = [];
+        $this->customFieldSetRepository->method('upsert')->willReturnCallback(function (array $data) use (&$sets) {
+            $sets = array_column($data, null, 'name');
+
+            return $this->createStub(\Shopware\Core\Framework\DataAbstractionLayer\Event\EntityWrittenContainerEvent::class);
+        });
+
+        $this->installer->install(Context::createDefaultContext());
+
+        $fields = array_column($sets['shopbite_order_set']['customFields'], null, 'name');
+        static::assertSame('datetime', $fields['shopbite_wished_at']['type'] ?? null);
+        static::assertSame('datetime', $fields['shopbite_print_at']['type'] ?? null);
+        $all = array_merge(...array_column($sets, 'customFields'));
+        static::assertCount(\count($all), array_unique(array_column($all, 'id')));
+    }
+
     public function testUpdate(): void
     {
         $context = Context::createDefaultContext();

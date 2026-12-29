@@ -34,6 +34,10 @@ final readonly class CustomFieldsInstaller
     public const string SHOPBITE_PRINT_REQUESTED_AT = 'shopbite_print_requested_at';
     /** Set by the order printer after every successful print. */
     public const string SHOPBITE_PRINTED_AT = 'shopbite_printed_at';
+    /** Order for a later day: when the guest wants the food (see Preorder). Not set for orders of the same day. */
+    public const string SHOPBITE_WISHED_AT = 'shopbite_wished_at';
+    /** Order for a later day: when the receipt is due; the order printer waits until then. */
+    public const string SHOPBITE_PRINT_AT = 'shopbite_print_at';
     private const string SHIPPING_METHOD_CUSTOM_FIELDSET_NAME = 'shopbite_shipping_method_set';
     /** delivery | pickup, see ShippingMethodFulfillment. */
     public const string SHOPBITE_FULFILLMENT = 'shopbite_fulfillment';
@@ -289,6 +293,50 @@ final readonly class CustomFieldsInstaller
                     'customFieldType' => 'date',
                     'dateType' => 'datetime',
                     'customFieldPosition' => 2,
+                ],
+            ],
+            [
+                'id' => '365e74ff555d4b668a67add89a44525e',
+                'name' => self::SHOPBITE_WISHED_AT,
+                'type' => CustomFieldTypes::DATETIME,
+                'config' => [
+                    'label' => [
+                        'en-GB' => 'Wished for',
+                        'de-DE' => 'Gewünscht für',
+                        Defaults::LANGUAGE_SYSTEM => 'Wished for',
+                    ],
+                    'helpText' => [
+                        'en-GB' => 'Order for a later day: when the guest wants the food. Set when the order is placed; empty for an order of the same day.',
+                        'de-DE' => 'Vorbestellung: wann der Gast das Essen möchte. Wird beim Bestellen gesetzt; leer bei einer Bestellung für denselben Tag.',
+                        Defaults::LANGUAGE_SYSTEM => 'Order for a later day: when the guest wants the food. Set when the order is placed; empty for an order of the same day.',
+                    ],
+                    'componentName' => 'sw-field',
+                    'type' => 'datetime',
+                    'customFieldType' => 'date',
+                    'dateType' => 'datetime',
+                    'customFieldPosition' => 3,
+                ],
+            ],
+            [
+                'id' => '148a601120e9468d8802d1b7fddd9d21',
+                'name' => self::SHOPBITE_PRINT_AT,
+                'type' => CustomFieldTypes::DATETIME,
+                'config' => [
+                    'label' => [
+                        'en-GB' => 'Receipt due at',
+                        'de-DE' => 'Bon fällig um',
+                        Defaults::LANGUAGE_SYSTEM => 'Receipt due at',
+                    ],
+                    'helpText' => [
+                        'en-GB' => 'Order for a later day: the order printer prints the receipt at this time.',
+                        'de-DE' => 'Vorbestellung: Zu dieser Zeit druckt der Bondrucker den Bon.',
+                        Defaults::LANGUAGE_SYSTEM => 'Order for a later day: the order printer prints the receipt at this time.',
+                    ],
+                    'componentName' => 'sw-field',
+                    'type' => 'datetime',
+                    'customFieldType' => 'date',
+                    'dateType' => 'datetime',
+                    'customFieldPosition' => 4,
                 ],
             ],
         ],

@@ -42,6 +42,7 @@ class RefusedOrderPersisterTest extends TestCase
         $this->assertInstanceOf(OrderRefusedException::class, $refusal);
         $this->assertSame(LogLevel::NOTICE, $this->logLevel($refusal));
         $this->assertAnswer(400, 'Bad Request', $errors, $refusal);
+        $this->assertStringContainsString($rule, $refusal->getMessage());
     }
 
     /**
@@ -52,6 +53,12 @@ class RefusedOrderPersisterTest extends TestCase
         yield 'ordering paused' => [OrderingWindow::PAUSED];
         yield 'holiday' => [OrderingWindow::HOLIDAY];
         yield 'outside the opening hours' => [OrderingWindow::CLOSED];
+        yield 'wished time not readable' => [OrderingWindow::WISH_UNREADABLE];
+        yield 'wished time in the past' => [OrderingWindow::WISH_PAST];
+        yield 'wished time too soon' => [OrderingWindow::WISH_TOO_SOON];
+        yield 'wished day too far' => [OrderingWindow::WISH_TOO_FAR];
+        yield 'wished day a holiday' => [OrderingWindow::WISH_HOLIDAY];
+        yield 'closed at the wished time' => [OrderingWindow::WISH_CLOSED];
     }
 
     public function testSeveralOwnRulesAndAForeignNoticeAreAnExpectedAnswer(): void
