@@ -19,6 +19,7 @@ The ShopBite plugin extends Shopware 6 with specialized features tailored for th
     - Minimum order value: Shopware's rule conditions on the goods count a configured dish once, see [Minimum order value](#minimum-order-value).
     - Receipt print type processing for specialized fulfillment workflows.
     - Ordering window: a cart validator blocks Store API orders while ordering is paused for the sales channel (switched off with `isCheckoutEnabled`, or a timed pause is running, see [Backoffice roles and accounts](#backoffice-roles-and-accounts)), on holidays and when no opening interval of today ends after now plus the lead time of the cart's shipping method (orders for later today are allowed, intervals past midnight count). Time zone: the sales channel's business time zone (Shopware 6.7.13+), else Europe/Berlin. Cart error keys: `shopbite-ordering-paused`, `shopbite-ordering-holiday`, `shopbite-ordering-closed`. An order that only these errors refuse is answered by `/store-api/checkout/order` with HTTP 400, code `CHECKOUT__CART_INVALID` and the keys in `detail` and `meta.parameters.errors`, and is logged as a notice. When a cart error of Shopware or another plugin blocks the order too, the answer is Shopware's own: same code, HTTP 500, logged as critical.
+- **Orders for later days**: off by default; with it on, a guest orders up to 14 days ahead, also while the restaurant is closed, see [Orders for later days](#orders-for-later-days).
 - **Delivery and pickup**: each shipping method carries its fulfillment (custom field) and lead time (its Shopware delivery time), see [Delivery and pickup](#delivery-and-pickup).
 - **Main variant**: `/store-api/product/{id}` names the main variant set for a product with variants in `extensions.shopbiteMainVariant` (`{"id": "<variant id>"}`, or `{"id": null}` when none is set or available), because Shopware answers with an arbitrary cheapest variant without saying so.
 - **Headless Optimized**: Designed from the ground up to work with the ShopBite Nuxt storefront and the Shopware Store API.
@@ -71,6 +72,7 @@ Ordering on/off and the lead times go through `GET/PATCH /api/_action/shopbite/s
   "orderingOpen": false,
   "orderingPausedUntil": "2026-11-16T21:00:00+00:00",
   "menuCategoryId": "<id>",
+  "preorderDays": 0,
   "shippingMethods": [
     {"id": "<id>", "name": "Lieferung", "fulfillment": "delivery", "leadTimeMinutes": 45, "leadTimeMinutesSet": true, "editable": true},
     {"id": "<id>", "name": "Abholung", "fulfillment": "pickup", "leadTimeMinutes": 20, "leadTimeMinutesSet": true, "editable": false}
@@ -78,7 +80,7 @@ Ordering on/off and the lead times go through `GET/PATCH /api/_action/shopbite/s
 }
 ```
 
-`orderingOpen` says whether the shop takes orders now: the switch `isCheckoutEnabled` (channel value with the global value as fallback) is on and no timed pause is running. `/store-api/shopbite/config` returns the same value as `isCheckoutEnabled`. `orderingPausedUntil` is the end of a running timed pause in UTC, else null (also once the time has passed, and while the switch is off, because that pause has no end). `menuCategoryId` is the menu root from the plugin configuration (per sales channel, else its navigation category, also returned by `/store-api/shopbite/config`), `shippingMethods` lists the channel's active shipping methods (see [Delivery and pickup](#delivery-and-pickup); `leadTimeMinutesSet: false` = the method has no delivery time of a known unit and the default of 30 minutes applies; `editable` = the requesting user may change the lead time, i.e. not bound to branches or every sales channel of the method is one of their branches). `PATCH` accepts `{"orderingOpen"?: bool, "orderingPausedUntil"?: string|null, "leadTimes"?: {"<shippingMethodId>": minutes}}` (minutes 1 to 1440, only shipping methods assigned to this sales channel, else 400) and answers with the new read; lead times are written first, in one transaction, ordering only after they are saved, so a refused or failed lead time leaves ordering untouched. A lead time is the delivery time of the shipping method (see [Delivery and pickup](#delivery-and-pickup) for how it is assigned), so it changes for **every** sales channel that uses the method.
+`orderingOpen` says whether the shop takes orders now: the switch `isCheckoutEnabled` (channel value with the global value as fallback) is on and no timed pause is running. `/store-api/shopbite/config` returns the same value as `isCheckoutEnabled`. `orderingPausedUntil` is the end of a running timed pause in UTC, else null (also once the time has passed, and while the switch is off, because that pause has no end). `menuCategoryId` is the menu root from the plugin configuration (per sales channel, else its navigation category, also returned by `/store-api/shopbite/config`), `shippingMethods` lists the channel's active shipping methods (see [Delivery and pickup](#delivery-and-pickup); `leadTimeMinutesSet: false` = the method has no delivery time of a known unit and the default of 30 minutes applies; `editable` = the requesting user may change the lead time, i.e. not bound to branches or every sales channel of the method is one of their branches). `PATCH` accepts `{"orderingOpen"?: bool, "orderingPausedUntil"?: string|null, "preorderDays"?: int, "leadTimes"?: {"<shippingMethodId>": minutes}}` (minutes 1 to 1440, only shipping methods assigned to this sales channel, `preorderDays` a whole number from 0 to 14, see [Orders for later days](#orders-for-later-days), else 400) and answers with the new read; lead times are written first, in one transaction, ordering only after they are saved, so a refused or failed lead time leaves ordering untouched. A lead time is the delivery time of the shipping method (see [Delivery and pickup](#delivery-and-pickup) for how it is assigned), so it changes for **every** sales channel that uses the method.
 
 Ordering can be paused in two ways, always for one sales channel:
 
@@ -136,6 +138,42 @@ Shopware itself does not know the unit minute: without the plugin, every cart wi
 ```
 
 The storefront shows the earliest time per method from it, and the ordering window (see Key Features) checks the lead time of the shipping method selected in the cart. The backoffice changes the lead times through the settings route (see [Backoffice roles and accounts](#backoffice-roles-and-accounts)). The storefront caches the config route for 60 seconds and the backoffice purges it after saving settings, so changes show up within a minute at most.
+
+## Orders for later days
+
+*Orders for later days (days ahead)* (German *Vorbestellungen (Tage im Voraus)*) in the plugin configuration, `preorderDays` in the settings route: how many days ahead a guest may order, 0 to 14, per sales channel. 0 is the default and means today only. `/store-api/shopbite/config` returns it as `preorderDays`.
+
+The client sends the wished moment with the order, ISO 8601 with an offset:
+
+```http
+POST /store-api/checkout/order
+{"shopbiteWishedAt": "2026-11-20T18:30:00+01:00", "customerComment": "..."}
+```
+
+Without the field (or with `null`) nothing changes: the order is for today and checked against now. With it the plugin checks the wished moment instead of now, so an order for a later day goes through while the restaurant is closed. It has to lie in the opening hours of its day, no earlier than opening time plus the lead time of the cart's shipping method, and not on a holiday. The hours after midnight belong to the day whose service they end. Pausing ordering stops orders for later days too. A moment of today is checked as well and then leaves the order as it is without the field.
+
+A refused moment is answered like a closed restaurant: HTTP 400, code `CHECKOUT__CART_INVALID`, one of these keys in `detail` and `meta.parameters.errors`:
+
+| Key | The wished moment |
+| --- | --- |
+| `shopbite-ordering-wish-unreadable` | is not ISO 8601 with an offset (a list, a number, an empty text, ...) |
+| `shopbite-ordering-wish-past` | is over |
+| `shopbite-ordering-wish-too-soon` | is today, but before now plus the lead time (5 minutes of grace) |
+| `shopbite-ordering-wish-too-far` | is on a day beyond `preorderDays`, with 0 on any later day |
+| `shopbite-ordering-wish-holiday` | is on a holiday |
+| `shopbite-ordering-wish-closed` | is outside the opening hours of its day, or before opening plus lead time |
+| `shopbite-ordering-paused` | any: ordering is paused |
+
+The field counts only for the request that carries it: the cart keeps nothing of it, and `/store-api/checkout/cart` goes on naming what is true now (`shopbite-ordering-closed`).
+
+An order for a later day gets two custom fields (set `shopbite_order_set`, date and time, UTC), and the shipping dates of its deliveries are the wished day:
+
+| Custom field | Value |
+| --- | --- |
+| `shopbite_wished_at` | the wished moment |
+| `shopbite_print_at` | when the receipt is to be printed: lead time plus 60 minutes earlier, at the earliest when the order is placed |
+
+Only the plugin writes them on orders of the Store API; values from a request are dropped. An order of today has neither.
 
 ## Minimum order value
 
