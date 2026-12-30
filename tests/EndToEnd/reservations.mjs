@@ -751,7 +751,8 @@ clear()
 for (const mode of ['off', 'book']) {
   await manager('PATCH', `${base}/settings`, { reservations: mode })
   for (const [route, body] of [['reservation/options', { people: 2, day: FREE, time: '19:00' }], ['reservation', wish(at(FREE, '19:00'))], ['reservation/status', { code: 'x' }], ['reservation/cancel', { code: 'x' }]]) {
-    equal(`${mode}: guests, ${route}`, seen(await guest(route, body)), [409, 'SHOPBITE__RESERVATIONS_OFF'])
+    const isNew = !/status|cancel/.test(route)
+    equal(`${mode}: guests, ${route}`, seen(await guest(route, body)), mode === 'off' || isNew ? [409, 'SHOPBITE__RESERVATIONS_OFF'] : [404, 'SHOPBITE__RESERVATION_NOT_FOUND'])
   }
   check(`${mode}: the config of the shop is as before`, !((await guest('config', null, { method: 'GET' })).text.includes('reservations')))
 }
@@ -840,6 +841,18 @@ await admin('POST', '_action/sync', [{ entity: 'shopbite_business_hour', action:
 await manager('PATCH', `${base}/settings`, { daysAhead: 60 })
 clear()
 
+// ---- a request while it is closed is not over before anybody could see it
+sql(`DELETE FROM shopbite_business_hour WHERE sales_channel_id = UNHEX('${A}')`)
+await admin('POST', '_action/sync', [{ entity: 'shopbite_business_hour', action: 'upsert', payload: [{ id: id(), salesChannelId: A, dayOfWeek: weekday(FREE), openingTime: '17:00', closingTime: '23:00' }] }])
+if (weekday(FREE) !== weekday(inDays(0))) {
+  for (const [time, end] of [['17:15', '17:15'], ['17:45', '17:45'], ['18:15', '17:45'], ['20:00', '19:00']]) {
+    equal(`closed until 17:00, a request for ${time} holds until ${end}`, (await ask(at(FREE, time), { people: 1 })).json.holdUntil, at(FREE, end))
+    clear()
+  }
+}
+sql(`DELETE FROM shopbite_business_hour WHERE sales_channel_id = UNHEX('${A}')`)
+await admin('POST', '_action/sync', [{ entity: 'shopbite_business_hour', action: 'upsert', payload: hours.map(([hour, dayOfWeek, openingTime, closingTime]) => ({ id: hour, salesChannelId: A, dayOfWeek: Number(dayOfWeek), openingTime, closingTime })) }])
+
 // ---- the life of a request
 const sent = wish(at(FREE, '19:00'), { note: 'Secret note' })
 const made = await guest('reservation', sent)
@@ -894,13 +907,19 @@ holdEnds(two)
 console_('scheduled-task:run-single shopbite.reservation.expire_requests')
 equal('expired: the task writes it down and changes no revision', [sql(`SELECT s.technical_name FROM shopbite_reservation r JOIN state_machine_state s ON s.id = r.state_id WHERE r.id = UNHEX('${idOf(two.code)}')`), (await of(two)).revision, history({ id: idOf(two.code) })], ['expired', seenBefore.revision, 1])
 equal('expired: the late answer of the staff still counts', (await step(seenBefore, 'confirm')).json.state, 'confirmed')
-two = (await ask(at(FREE, '17:00'))).json
+const early_ = wish(at(FREE, '17:00'))
+two = (await guest('reservation', early_)).json
 const waiting = await of(two)
+const calledOff = (await ask(at(FREE, '22:00'))).json
+await manager('PATCH', `${base}/settings`, { reservations: 'off' })
+equal('switched off: guests get no answer', [await status_(two.code), await cancel_(two.code), await guest('reservation', early_)].map(({ code }) => code), Array(3).fill('SHOPBITE__RESERVATIONS_OFF'))
 await manager('PATCH', `${base}/settings`, { reservations: 'book' })
-equal('switched back: guests get no answer', [(await status_(two.code)).code, (await cancel_(two.code)).code], Array(2).fill('SHOPBITE__RESERVATIONS_OFF'))
+equal('switched back: the guest still sees the request, also when it is sent again', [(await status_(two.code)).json.state, await guest('reservation', early_).then(({ status, json }) => [status, json.code === two.code])], ['requested', [200, true]])
+equal('switched back: the guest still cancels', (await cancel_(calledOff.code)).json.state, 'cancelled')
+equal('switched back: nothing new', [(await ask(at(FREE, '23:00'))).code, (await options_(FREE, '23:00')).code], Array(2).fill('SHOPBITE__RESERVATIONS_OFF'))
 equal('switched back: the staff still answers', [(await requests()).some(({ id: one }) => one === waiting.id), (await step(waiting, 'confirm')).json.state], [true, 'confirmed'])
 await manager('PATCH', `${base}/settings`, { reservations: 'online' })
-equal('switched on again: the guest sees it', (await status_(two.code)).json.state, 'confirmed')
+equal('switched on again: the guest sees the confirmation', (await status_(two.code)).json.state, 'confirmed')
 two = (await ask(at(FREE, '09:00'))).json
 await step(await of(two), 'confirm')
 sql(`UPDATE shopbite_reservation SET starts_at = UTC_TIMESTAMP(3) - INTERVAL 1 MINUTE, ends_at = UTC_TIMESTAMP(3) + INTERVAL 60 MINUTE WHERE id = UNHEX('${idOf(two.code)}')`)

@@ -132,7 +132,20 @@ class GuestTimesTest extends TestCase
         yield 'between two openings' => ['2026-11-16T13:00:00+01:00', '2026-11-20T19:00:00+01:00', '2026-11-16T18:00:00+01:00', []];
         yield 'past midnight in the service of yesterday' => ['2026-11-19T00:30:00+01:00', '2026-11-20T19:00:00+01:00', '2026-11-19T18:30:00+01:00', []];
         yield 'the visit is near' => ['2026-11-16T17:00:00+01:00', '2026-11-16T19:00:00+01:00', '2026-11-16T18:30:00+01:00', []];
-        yield 'the visit is at the next opening' => ['2026-11-17T12:00:00+01:00', '2026-11-18T18:00:00+01:00', '2026-11-18T17:30:00+01:00', []];
+        // Open for less than half an hour until half an hour before the visit: held until it begins.
+        yield 'at night for the opening' => ['2026-11-17T12:00:00+01:00', '2026-11-18T18:00:00+01:00', '2026-11-18T18:00:00+01:00', []];
+        yield 'at night for the first quarter hour' => ['2026-11-17T12:00:00+01:00', '2026-11-18T18:15:00+01:00', '2026-11-18T18:15:00+01:00', []];
+        yield 'at night for 45 minutes after the opening' => ['2026-11-17T12:00:00+01:00', '2026-11-18T18:45:00+01:00', '2026-11-18T18:45:00+01:00', []];
+        yield 'at night for one hour after the opening' => ['2026-11-17T12:00:00+01:00', '2026-11-18T19:00:00+01:00', '2026-11-18T18:30:00+01:00', []];
+        yield 'between two openings for the second one' => ['2026-11-16T14:30:00+01:00', '2026-11-16T17:15:00+01:00', '2026-11-16T17:15:00+01:00', []];
+        yield 'the last 20 minutes of the first opening are not enough' => ['2026-11-16T13:40:00+01:00', '2026-11-16T17:15:00+01:00', '2026-11-16T17:15:00+01:00', []];
+        yield 'the last 20 minutes of the first and 15 of the second one are' => ['2026-11-16T13:40:00+01:00', '2026-11-16T17:45:00+01:00', '2026-11-16T17:15:00+01:00', []];
+        yield 'the last half hour of the first opening is' => ['2026-11-16T13:30:00+01:00', '2026-11-16T17:15:00+01:00', '2026-11-16T16:45:00+01:00', []];
+        yield 'past midnight for the evening' => ['2026-11-19T01:45:00+01:00', '2026-11-19T18:30:00+01:00', '2026-11-19T18:30:00+01:00', []];
+        yield 'past midnight, with half an hour left' => ['2026-11-19T01:30:00+01:00', '2026-11-19T18:30:00+01:00', '2026-11-19T18:00:00+01:00', []];
+        yield 'in the evening for past midnight' => ['2026-11-18T22:00:00+01:00', '2026-11-19T00:30:00+01:00', '2026-11-19T00:00:00+01:00', []];
+        yield 'a holiday in between' => ['2026-11-17T12:00:00+01:00', '2026-11-19T18:15:00+01:00', '2026-11-19T18:15:00+01:00', ['2026-11-18']];
+        yield 'on a holiday whose night is open' => ['2026-11-19T19:00:00+01:00', '2026-11-20T18:15:00+01:00', '2026-11-20T18:15:00+01:00', ['2026-11-19']];
         yield 'over the clock change' => ['2027-03-28T01:30:00+01:00', '2027-04-02T19:00:00+02:00', '2027-03-29T13:10:00+02:00', []];
     }
 
@@ -146,6 +159,15 @@ class GuestTimesTest extends TestCase
         $hours = str_starts_with($now, '2027') ? [...self::WEEK, [6, '18:00', '02:00']] : self::WEEK;
 
         self::assertSame($expected, self::times($holidays, $now, $hours)->holdUntil(new \DateTimeImmutable($startsAt))->format(\DATE_ATOM));
+    }
+
+    public function testAShortHoldTimeOfTheRestaurantStaysShort(): void
+    {
+        $hours = VisitTimeTest::hours(self::WEEK);
+        $times = new GuestTimes($hours, new \DateTimeZone('Europe/Berlin'), new ReservationSettings(ReservationSettings::ONLINE, online: ['holdMinutes' => 15]), new \DateTimeImmutable('2026-11-17T12:00:00+01:00'));
+
+        self::assertSame('2026-11-18T18:15:00+01:00', $times->holdUntil(new \DateTimeImmutable('2026-11-18T18:50:00+01:00'))->format(\DATE_ATOM));
+        self::assertSame('2026-11-18T18:15:00+01:00', $times->holdUntil(new \DateTimeImmutable('2026-11-18T18:15:00+01:00'))->format(\DATE_ATOM));
     }
 
     public function testHoursThatOverlapCountOnce(): void

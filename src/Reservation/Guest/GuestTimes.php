@@ -28,18 +28,24 @@ use ShopBite\Reservation\VisitTime;
  *
  * Hold time: a request holds its table for `holdMinutes` of opening time, because nobody answers
  * while it is closed, and until half an hour before the visit at the latest, so that the guest still
- * learns that nobody has answered.
+ * learns that nobody has answered. If the restaurant is open for less than half an hour until then,
+ * the table is held until the visit begins: a request must not expire before anybody could see it.
  *
  * | the request comes                    | the time runs                                              |
  * | ------------------------------------ | ---------------------------------------------------------- |
  * | while it is open                     | from now on                                                |
  * | while it is closed, or on a holiday  | from the next opening on, holidays left out                |
  * | shortly before closing               | goes on at the next opening                                |
- * | and no service is left before the visit | until half an hour before the visit                     |
+ * | and the visit begins before the time is over | until half an hour before the visit                |
+ * | at night, the visit is in the first hour after the opening | until the visit begins; from one hour after the opening on until half an hour before it |
+ * | between two openings                 | the same with the second one                               |
+ * | shortly before closing, for the start of the next opening | the minutes before closing count as well |
  */
 final readonly class GuestTimes
 {
     private const int LAST_ANSWER_MINUTES = 30;
+    /** So long the restaurant has to be open before a request can expire because of the visit. */
+    private const int MINUTES_TO_SEE_IT = 30;
 
     private \DateTimeImmutable $now;
 
@@ -55,11 +61,17 @@ final readonly class GuestTimes
     }
 
     /**
-     * The latest moment to which a request can hold its table.
+     * The latest moment to which a request that waits from now on can hold its table.
      */
-    public static function latestHold(\DateTimeImmutable $startsAt): \DateTimeImmutable
+    public function latestHold(\DateTimeImmutable $startsAt): \DateTimeImmutable
     {
-        return VisitTime::after($startsAt, -self::LAST_ANSWER_MINUTES);
+        $latest = VisitTime::after($startsAt, -self::LAST_ANSWER_MINUTES);
+        $open = 0;
+        foreach ($this->openFromNow($latest) as [$opens, $closes]) {
+            $open += max(0, min($closes, $latest)->getTimestamp() - $opens->getTimestamp());
+        }
+
+        return $open < 60 * self::MINUTES_TO_SEE_IT ? $startsAt : $latest;
     }
 
     public function at(\DateTimeImmutable $startsAt): GuestTime
@@ -148,31 +160,43 @@ final readonly class GuestTimes
 
     public function holdUntil(\DateTimeImmutable $startsAt): \DateTimeImmutable
     {
-        $latest = self::latestHold($startsAt);
+        $beforeVisit = VisitTime::after($startsAt, -self::LAST_ANSWER_MINUTES);
         $left = 60 * $this->settings->holdMinutes();
+        foreach ($this->openFromNow($beforeVisit) as [$opens, $closes]) {
+            $seconds = $closes->getTimestamp() - $opens->getTimestamp();
+            if ($seconds >= $left) {
+                $end = $opens->setTimestamp($opens->getTimestamp() + $left);
+
+                return $end <= $beforeVisit ? $end : $this->latestHold($startsAt);
+            }
+            $left -= $seconds;
+        }
+
+        return $this->latestHold($startsAt);
+    }
+
+    /**
+     * When it is open from now on, without holidays. What overlaps, or runs on into the next day,
+     * counts once.
+     *
+     * @return iterable<array{\DateTimeImmutable, \DateTimeImmutable}> in order; the last ones can close, or lie, after $until
+     */
+    private function openFromNow(\DateTimeImmutable $until): iterable
+    {
         $from = $this->now;
-        for ($day = $this->today->modify('-1 day'); $day <= $latest; $day = $day->modify('+1 day')) {
+        for ($day = $this->today->modify('-1 day'); $day <= $until; $day = $day->modify('+1 day')) {
             if ($this->hours->isHoliday($day)) {
                 continue;
             }
             $services = $this->hours->services($day);
             usort($services, static fn (array $one, array $other): int => $one[0] <=> $other[0]);
             foreach ($services as [$opens, $closes]) {
-                // What overlaps, or runs on into the next day, counts once.
-                $begins = max($opens, $from);
-                if ($closes <= $begins) {
-                    continue;
+                if ($closes > $from) {
+                    yield [max($opens, $from), $closes];
+                    $from = $closes;
                 }
-                $seconds = $closes->getTimestamp() - $begins->getTimestamp();
-                if ($seconds >= $left) {
-                    return min($latest, $begins->setTimestamp($begins->getTimestamp() + $left));
-                }
-                $left -= $seconds;
-                $from = $closes;
             }
         }
-
-        return $latest;
     }
 
     private function lastDay(): \DateTimeImmutable

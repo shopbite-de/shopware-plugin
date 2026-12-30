@@ -1157,6 +1157,19 @@ class ReservationRouteTest extends TestCase
         self::assertArrayNotHasKey('hold_until', $this->lastUpdate(), 'later: the guest was told the time');
     }
 
+    public function testAMoveToTheOpeningHoldsTheTableUntilTheVisit(): void
+    {
+        // Now is 18:00 UTC, 19:00 in Berlin: closed until 21:00.
+        $this->open(6, '21:00', '24:00');
+        $this->asked('2027-01-02 21:00:00.000');
+        $move = fn (string $startsAt): int => $this->route->step(self::CHANNEL, self::ID, 'move', self::body(['revision' => 3, 'startsAt' => $startsAt]), $this->context)->getStatusCode();
+
+        self::assertSame(200, $move('2027-01-02T20:15:00Z'));
+        self::assertSame('2027-01-02 20:15:00.000', $this->lastUpdate()['hold_until']);
+        self::assertSame(200, $move('2027-01-02T21:15:00Z'));
+        self::assertSame('2027-01-02 20:45:00.000', $this->lastUpdate()['hold_until']);
+    }
+
     public function testOnlyWhatWasAskedForOnlineSaysSo(): void
     {
         self::assertArrayNotHasKey('request', self::json($this->call('days'))['reservations'][0]);

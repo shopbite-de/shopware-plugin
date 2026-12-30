@@ -511,7 +511,7 @@
             "description": "SHOPBITE__RESERVATION_INVALID: meta.field names the field"
           },
           "409": {
-            "description": "SHOPBITE__RESERVATIONS_OFF, or SHOPBITE__RESERVATION_NOT_AVAILABLE with an answer of the options in meta"
+            "description": "SHOPBITE__RESERVATIONS_OFF (with book only for a request that is not stored yet), or SHOPBITE__RESERVATION_NOT_AVAILABLE with an answer of the options in meta"
           },
           "429": {
             "description": "SHOPBITE__RESERVATION_TOO_MANY_REQUESTS: header Retry-After and meta.retryAfter, seconds"
@@ -573,7 +573,7 @@
             "description": "SHOPBITE__RESERVATION_NOT_FOUND: also for a wrong code"
           },
           "409": {
-            "description": "SHOPBITE__RESERVATIONS_OFF"
+            "description": "SHOPBITE__RESERVATIONS_OFF: only with the setting off, not with book"
           },
           "429": {
             "description": "SHOPBITE__RESERVATION_TOO_MANY_REQUESTS: header Retry-After and meta.retryAfter, seconds"
@@ -632,7 +632,7 @@
             "description": "SHOPBITE__RESERVATION_NOT_FOUND: also for a wrong code"
           },
           "409": {
-            "description": "SHOPBITE__RESERVATIONS_OFF, or SHOPBITE__RESERVATION_STEP_NOT_POSSIBLE with the status in meta.reservation"
+            "description": "SHOPBITE__RESERVATIONS_OFF (only with the setting off, not with book), or SHOPBITE__RESERVATION_STEP_NOT_POSSIBLE with the status in meta.reservation"
           },
           "429": {
             "description": "SHOPBITE__RESERVATION_TOO_MANY_REQUESTS: header Retry-After and meta.retryAfter, seconds"

@@ -38,7 +38,8 @@ namespace ShopBite\Reservation;
  * | the same from the start of the visit on | 409  | 409     | 409       | same                | 409             |
  * | the hold time ends                 | expired   | same    | nothing   | nothing             | nothing         |
  * | the guest's request comes again    | the stored one as it is now, in every state                         |||||
- * | the setting is no longer `online`  | nothing: the staff can still answer, the guest routes say it is off |||||
+ * | the setting goes back to `book`    | nothing: the staff still answers, the guest still sees and cancels it; only new requests are off |||||
+ * | the setting is `off`               | nothing is changed, but every route says it is off, for the staff and the guest |||||
  *
  * - The end of the hold time is stored with the request and compared on every read. So `requested`
  *   here always means that it still runs, and nothing waits for the scheduled task, which only
