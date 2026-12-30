@@ -112,7 +112,7 @@ final class EndedLoginContextPersisterTest extends TestCase
         self::assertSame([[self::TOKEN, self::CHANGE_WITHOUT_LOGIN, self::CHANNEL, null]], $this->saved);
     }
 
-    /** Up to Shopware 6.7.13.0 a changed password can meet a deadlock with a save; without another try the login stayed. */
+    /** Before Shopware 6.7.14.0 a changed password can meet a deadlock with a save; without another try the login stayed. */
     public function testRevokingTheLoginsIsTriedAgainAfterADeadlock(): void
     {
         $calls = [];
