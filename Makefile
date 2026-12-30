@@ -20,6 +20,10 @@ test-administration: ## Run the administration tests (Node 22.15 or newer)
 test-reservations: ## Table reservations against a running throwaway Shopware (settings: tests/EndToEnd/reservations.mjs)
 	node tests/EndToEnd/reservations.mjs
 
+.PHONY: test-ended-login
+test-ended-login: ## A login that ends during a context change, against a running throwaway Shopware (settings: tests/EndToEnd/ended-login.mjs)
+	node tests/EndToEnd/ended-login.mjs
+
 .PHONY: cs-fix
 cs-fix: ## Run php-cs-fixer to fix code style
 	$(PHP_BIN) $(PHPCSFIXER) fix --config=.php-cs-fixer.dist.php --allow-risky=yes
