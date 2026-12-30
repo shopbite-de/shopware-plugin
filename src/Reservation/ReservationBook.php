@@ -426,9 +426,9 @@ final readonly class ReservationBook
 
         $wanted = $request->tableIds ?? $reservation->tableIds();
         $takesTables = match ($request->step) {
-            Step::Move, Step::Restore => true,
+            Step::Move, Step::Restore, Step::Resume => true,
             // Past the planned end its table may have been deleted. The guests are there all the same.
-            Step::Seat, Step::Resume => $wanted !== [] || $endsAt > $now,
+            Step::Seat => $wanted !== [] || $endsAt > $now,
             Step::Change => self::needsMore($reservation, $request, $endsAt, $now),
             default => false,
         };
@@ -449,6 +449,8 @@ final readonly class ReservationBook
                 $now,
                 $wanted,
                 $reservation,
+                \in_array($request->step, [Step::Restore, Step::Resume], true) && $request->tableIds === null,
+                $request->step === Step::Resume,
             ));
         }
         $this->store->update($reservation->id, $request->step, $changes, $now);
@@ -458,7 +460,13 @@ final readonly class ReservationBook
             $this->transition($reservation->id, $transition, $context);
         } elseif (\in_array($request->step, [Step::Free, Step::Resume], true)) {
             $source = $context->getSource();
-            $this->store->noteInHistory($reservation->id, $request->step, $source instanceof AdminApiSource ? $source->getUserId() : null, $now);
+            $this->store->noteInHistory(
+                $reservation->id,
+                $request->step,
+                $source instanceof AdminApiSource ? $source->getUserId() : null,
+                $source instanceof AdminApiSource ? $source->getIntegrationId() : null,
+                $now,
+            );
         }
     }
 
@@ -498,13 +506,15 @@ final readonly class ReservationBook
     /**
      * The tables for a visit, or the refusal that names the free ones. Only under the lock.
      *
-     * @param list<string>|null $wanted null = the best one
+     * @param list<string>|null $wanted    null = the best one
+     * @param bool              $needsSeats the tables the reservation has left must be enough for its people
+     * @param bool              $onlyEmpty  see FreeTables::among()
      *
      * @return non-empty-list<string>
      */
-    private function take(string $salesChannelId, int $people, \DateTimeImmutable $from, \DateTimeImmutable $endsAt, \DateTimeImmutable $now, ?array $wanted, ?Reservation $reservation): array
+    private function take(string $salesChannelId, int $people, \DateTimeImmutable $from, \DateTimeImmutable $endsAt, \DateTimeImmutable $now, ?array $wanted, ?Reservation $reservation, bool $needsSeats = false, bool $onlyEmpty = false): array
     {
-        $free = $this->free($salesChannelId, $people, $from, $endsAt, $now, $reservation);
+        $free = $this->free($salesChannelId, $people, $from, $endsAt, $now, $reservation, $onlyEmpty);
         $tableIds = $wanted ?? $free->suggestedIds();
         $missing = $free->missing($tableIds);
         if ($tableIds === [] || $missing !== []) {
@@ -513,10 +523,18 @@ final readonly class ReservationBook
                 : new ReservationRefused(ReservationRefused::TABLE_TAKEN, ['tableIds' => $missing, ...$free->toArray()]);
         }
 
+        if ($needsSeats && $reservation !== null && $reservation->seats() < $people) {
+            throw new ReservationRefused(
+                ReservationRefused::TABLE_TAKEN,
+                ['tableIds' => [], ...$free->toArray()],
+                'The tables that are left of the reservation have too few seats for its people.',
+            );
+        }
+
         return $tableIds;
     }
 
-    private function free(string $salesChannelId, int $people, \DateTimeImmutable $from, \DateTimeImmutable $endsAt, \DateTimeImmutable $now, ?Reservation $reservation): FreeTables
+    private function free(string $salesChannelId, int $people, \DateTimeImmutable $from, \DateTimeImmutable $endsAt, \DateTimeImmutable $now, ?Reservation $reservation, bool $onlyEmpty = false): FreeTables
     {
         $to = self::until($from, $endsAt);
 
@@ -528,6 +546,7 @@ final readonly class ReservationBook
             $from,
             $to,
             $now,
+            $onlyEmpty,
         );
     }
 

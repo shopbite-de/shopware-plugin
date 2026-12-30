@@ -269,14 +269,15 @@ final readonly class ReservationStore
 
     /**
      * Notes a step that keeps the state in Shopware's state history, as from this state to itself.
-     * The state machine writes nothing for such a step, and cannot: it takes it as done.
+     * The state machine writes nothing for such a step, and cannot: it takes it as done. Without the
+     * type of the source, which the oldest supported Shopware has no column for.
      */
-    public function noteInHistory(string $id, Step $step, ?string $userId, \DateTimeImmutable $now): void
+    public function noteInHistory(string $id, Step $step, ?string $userId, ?string $integrationId, \DateTimeImmutable $now): void
     {
         $this->connection->executeStatement(
             'INSERT INTO state_machine_history
-                (id, referenced_id, referenced_version_id, state_machine_id, entity_name, from_state_id, to_state_id, action_name, user_id, created_at)
-             SELECT :historyId, r.id, :version, s.state_machine_id, :entity, s.id, s.id, :step, :user, :now
+                (id, referenced_id, referenced_version_id, state_machine_id, entity_name, from_state_id, to_state_id, action_name, user_id, integration_id, created_at)
+             SELECT :historyId, r.id, :version, s.state_machine_id, :entity, s.id, s.id, :step, :user, :integration, :now
              FROM shopbite_reservation r
              INNER JOIN state_machine_state s ON s.id = r.state_id
              WHERE r.id = :id',
@@ -286,6 +287,7 @@ final readonly class ReservationStore
                 'entity' => ReservationDefinition::ENTITY_NAME,
                 'step' => $step->value,
                 'user' => $userId === null ? null : Uuid::fromHexToBytes($userId),
+                'integration' => $integrationId === null ? null : Uuid::fromHexToBytes($integrationId),
                 'now' => self::stored($now),
                 'id' => Uuid::fromHexToBytes($id),
             ],

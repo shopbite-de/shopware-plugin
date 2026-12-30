@@ -441,7 +441,7 @@ A `confirmed` reservation takes its tables from its start to its planned end, a 
 
 What a reservation has it keeps: its own tables count as available to it when they are switched off.
 
-`restore` and `resume` give back the tables it had, or those in `tableIds`. When others have one now, or it was deleted, the answer is 409 `SHOPBITE__RESERVATION_TABLE_TAKEN` with the free tables; send the step again with some of them. The day of the visit ends at midnight, or with the planned end of a visit that runs past it. Everything else of the reservation is as it was.
+`restore` and `resume` give back the tables it had, or those in `tableIds`. When others have one now, the answer is 409 `SHOPBITE__RESERVATION_TABLE_TAKEN` with the free tables; send the step again with some of them. The same goes when the tables it has left, because one was deleted, have fewer seats than its people; `meta.tableIds` is empty then. So a group that was squeezed in on purpose comes back only with its tables named in `tableIds`, which are not checked for seats. For `resume` a table is also taken while others stay there past their planned end (`stillSeated`); it is not among the free ones of that answer. The day of the visit ends at midnight, or with the planned end of a visit that runs past it. Everything else of the reservation is as it was.
 
 #### Changing a reservation
 
@@ -468,7 +468,7 @@ What a reservation has it keeps: its own tables count as available to it when th
 | 404 | `SHOPBITE__SALES_CHANNEL_NOT_FOUND` | |
 | 404 | `SHOPBITE__RESERVATION_NOT_FOUND` | unknown, of another sales channel, or past its deletion period |
 | 409 | `SHOPBITE__RESERVATIONS_OFF` | the setting is `off` |
-| 409 | `SHOPBITE__RESERVATION_TABLE_TAKEN` | a named table is taken, switched off (and not the reservation's own) or gone; `meta.tableIds` (these), `meta.suggestedTableIds`, `meta.freeTables` |
+| 409 | `SHOPBITE__RESERVATION_TABLE_TAKEN` | a named table is taken, switched off (and not the reservation's own) or gone; `meta.tableIds` (these; empty when `restore` or `resume` find too few seats at the tables that are left), `meta.suggestedTableIds`, `meta.freeTables` |
 | 409 | `SHOPBITE__RESERVATION_NO_TABLE` | no free table fits, nor several of one room together; `meta.suggestedTableIds` (empty), `meta.freeTables`. With `change`: the present tables have too few seats for more people; `meta.suggestedTableIds` (the free table that fits, or several together, if there are any), `meta.freeTables` |
 | 409 | `SHOPBITE__RESERVATION_CHANGED` | changed since the `revision`; `meta.reservation` |
 | 409 | `SHOPBITE__RESERVATION_STEP_NOT_POSSIBLE` | not in this state; `meta.reservation` |

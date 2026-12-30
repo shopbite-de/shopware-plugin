@@ -610,6 +610,21 @@ back = await twice('cancel, table deleted', back, 'cancel', 'cancelled')
 await manager('PUT', `${base}/tables`, { revision: revision(), rooms: [{ ...rooms[0], tables: rooms[0].tables.filter((one) => one.id !== T2) }] })
 equal('restore: the table is deleted', seen(await step(back, 'restore')), [409, 'SHOPBITE__RESERVATION_TABLE_TAKEN'])
 await manager('PUT', `${base}/tables`, { revision: revision(), rooms })
+// Two tables of a group, one of them is deleted: never back at only the other one.
+const withoutT3 = [{ ...rooms[0], tables: rooms[0].tables.filter((one) => one.id !== T3) }]
+for (const [name, tap, begin] of [
+  ['restore', 'cancel', async () => (await enter(at(FREE, '12:00'), { people: 8, tableIds: [T2, T3] })).json],
+  ['resume', 'free', async () => (await walkInOf({ people: 8, tableIds: [T2, T3] })).json],
+]) {
+  const group = (await step(await begin(), tap)).json
+  await manager('PUT', `${base}/tables`, { revision: revision(), rooms: withoutT3 })
+  const refused_ = await step(group, name)
+  equal(`${name}: one of two tables is deleted`, [...seen(refused_), refused_.meta?.tableIds, names(refused_.meta ?? {})], [409, 'SHOPBITE__RESERVATION_TABLE_TAKEN', [], ['T1', 'T2']])
+  const squeezed = (await twice(`${name}: squeezed in on purpose`, group, name, tap === 'free' ? 'seated' : 'confirmed', { tableIds: [T2] }))
+  equal(`${name}: squeezed in at the named table`, squeezed.tables.map((one) => one.name), ['T2'])
+  await step(squeezed, tap)
+  await manager('PUT', `${base}/tables`, { revision: revision(), rooms })
+}
 sql(`UPDATE shopbite_reservation SET cancelled_at = cancelled_at - INTERVAL 31 DAY WHERE id = UNHEX('${back.id}')`)
 equal('restore: deleted meanwhile', seen(await step(back, 'restore')), [404, 'SHOPBITE__RESERVATION_NOT_FOUND'])
 
@@ -620,10 +635,23 @@ leaving = await twice('free, to resume', leaving, 'free', 'seated')
 equal('free: the last change of the state stays', [leaving.stateChangedAt, leaving.stateChangedBy, leaving.steps], [...since, ['resume']])
 leaving = await twice('resume', leaving, 'resume', 'seated')
 equal('resume: they sit there again', [leaving.freedAt, leaving.steps, history(leaving), seen(await walkInOf({ tableIds: [T1] }))], [null, ['no-show', 'free', 'move', 'change'], 3, [409, 'SHOPBITE__RESERVATION_TABLE_TAKEN']])
+const INTEGRATION = id()
+sql(`INSERT INTO integration (id, access_key, secret_access_key, label, admin, created_at) SELECT UNHEX('${INTEGRATION}'), 'SWIA${INTEGRATION.toUpperCase()}', password, 'Reservations', 1, NOW() FROM \`user\` WHERE username = '${process.env.ADMIN_USER ?? 'admin'}'`)
+const machine = client((await (await fetch(`${URL}/api/oauth/token`, {
+  method: 'POST', headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ grant_type: 'client_credentials', client_id: `SWIA${INTEGRATION.toUpperCase()}`, client_secret: process.env.ADMIN_PASSWORD ?? 'shopware' }),
+})).json()).access_token)
+const byMachine = await seat(minutesAgo(20), T3)
+await step((await step(byMachine, 'free', {}, machine)).json, 'resume', {}, machine)
+equal('history: an integration is named', sql(`SELECT GROUP_CONCAT(CONCAT(action_name, ' ', IFNULL(LOWER(HEX(integration_id)), '-')) ORDER BY created_at, id) FROM state_machine_history WHERE referenced_id = UNHEX('${byMachine.id}')`), `seat -,free ${INTEGRATION},resume ${INTEGRATION}`)
+sql(`DELETE FROM shopbite_reservation WHERE id = UNHEX('${byMachine.id}')`)
 equal('history: who took back what', sql(`SELECT GROUP_CONCAT(h.action_name ORDER BY h.created_at, h.id), COUNT(DISTINCT h.user_id) FROM state_machine_history h WHERE referenced_id = UNHEX('${leaving.id}')`), 'seat,free,resume\t1')
 leaving = await twice('free again', leaving, 'free', 'seated')
 await walkInOf({ tableIds: [T1] })
 equal('resume: others sit there', seen(await step(leaving, 'resume')), [409, 'SHOPBITE__RESERVATION_TABLE_TAKEN'])
+sql(`UPDATE shopbite_reservation SET starts_at = starts_at - INTERVAL 95 MINUTE, ends_at = ends_at - INTERVAL 95 MINUTE WHERE freed_at IS NULL AND id <> UNHEX('${leaving.id}')`)
+const crowded = await step(leaving, 'resume')
+equal('resume: others still sit there after their planned end', [...seen(crowded), crowded.meta?.tableIds, names(crowded.meta ?? {})], [409, 'SHOPBITE__RESERVATION_TABLE_TAKEN', [T1], ['T2', 'T3']])
 leaving = await twice('resume at another table', leaving, 'resume', 'seated', { tableIds: [T3] })
 leaving = await twice('free, the day before', leaving, 'free', 'seated')
 sql(`UPDATE shopbite_reservation SET starts_at = starts_at - INTERVAL 1 DAY, ends_at = ends_at - INTERVAL 1 DAY, day = day - INTERVAL 1 DAY WHERE id = UNHEX('${leaving.id}')`)

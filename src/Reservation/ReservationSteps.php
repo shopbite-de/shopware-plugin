@@ -21,7 +21,11 @@ namespace ShopBite\Reservation;
  *
  * Restore and resume take back a tap on "cancel" and "free". The day of the visit lasts to midnight,
  * or to the planned end when that is later. After the planned end nobody needs the table of a
- * cancelled visit any more, but guests whose table was freed by mistake may still sit there.
+ * cancelled visit any more, but guests whose table was freed by mistake may still sit there. Both
+ * need as many seats as people at the tables that are left, unless the staff names the tables: a
+ * deleted table is gone from the reservation without a trace. A resume also needs tables where
+ * nobody else stays past the planned end. "Seat" after a no-show asks for neither, so guests who
+ * were squeezed in sit down with one tap.
  *
  * The planned end refuses nothing else: guests who stay longer can still be moved, seated (the tap
  * was forgotten) or freed.
