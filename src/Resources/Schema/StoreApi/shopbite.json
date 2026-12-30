@@ -8,7 +8,9 @@
   "paths": {
     "/shopbite/config": {
       "get": {
-        "tags": ["ShopBite"],
+        "tags": [
+          "ShopBite"
+        ],
         "summary": "Get ShopBite configuration",
         "description": "Retrieves ShopBite configuration including checkout status and the fulfillment and lead time of each shipping method",
         "operationId": "shopbite.config.get",
@@ -60,7 +62,9 @@
     },
     "/shopbite/business-hour": {
       "get": {
-        "tags": ["ShopBite"],
+        "tags": [
+          "ShopBite"
+        ],
         "summary": "Get business hours",
         "description": "Retrieves business hours for the current sales channel",
         "operationId": "shopbite.business-hour.get",
@@ -86,7 +90,9 @@
     },
     "/shopbite/holiday": {
       "get": {
-        "tags": ["ShopBite"],
+        "tags": [
+          "ShopBite"
+        ],
         "summary": "Get holidays",
         "description": "Retrieves holidays for the current sales channel",
         "operationId": "shopbite.holiday.get",
@@ -112,7 +118,9 @@
     },
     "/shopbite/multi-channel-group": {
       "get": {
-        "tags": ["ShopBite"],
+        "tags": [
+          "ShopBite"
+        ],
         "summary": "Get MultiChannelGroup",
         "description": "Retrieves MultiChannelGroup information for the current sales channel",
         "operationId": "shopbite.multi-channel-group.get",
@@ -138,7 +146,9 @@
     },
     "/shopbite/wishlist": {
       "post": {
-        "tags": ["ShopBite"],
+        "tags": [
+          "ShopBite"
+        ],
         "summary": "List wishlist items",
         "description": "Returns the configured dishes on the wishlist of the logged-in customer in the current sales channel, newest first. Requires a logged-in customer (sw-context-token header of a customer session); guests get 403 CHECKOUT__CUSTOMER_NOT_LOGGED_IN.",
         "operationId": "shopbite.wishlist.list",
@@ -167,7 +177,9 @@
     },
     "/shopbite/wishlist/add": {
       "post": {
-        "tags": ["ShopBite"],
+        "tags": [
+          "ShopBite"
+        ],
         "summary": "Add a configured dish to the wishlist",
         "description": "Adds a product (variant) with its configuration. without and extras are trimmed, deduplicated and sorted. If the same product with the same configuration is already on the wishlist, the existing entry is returned. Requires a logged-in customer (sw-context-token header of a customer session); guests get 403 CHECKOUT__CUSTOMER_NOT_LOGGED_IN.",
         "operationId": "shopbite.wishlist.add",
@@ -178,7 +190,9 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["productId"],
+                "required": [
+                  "productId"
+                ],
                 "properties": {
                   "productId": {
                     "type": "string",
@@ -230,7 +244,9 @@
     },
     "/shopbite/wishlist/{id}": {
       "delete": {
-        "tags": ["ShopBite"],
+        "tags": [
+          "ShopBite"
+        ],
         "summary": "Remove a wishlist item",
         "description": "Removes one entry from the wishlist of the logged-in customer. Requires a logged-in customer (sw-context-token header of a customer session); guests get 403 CHECKOUT__CUSTOMER_NOT_LOGGED_IN.",
         "operationId": "shopbite.wishlist.delete",
@@ -266,7 +282,9 @@
     },
     "/shopbite/wishlist/merge": {
       "post": {
-        "tags": ["ShopBite"],
+        "tags": [
+          "ShopBite"
+        ],
         "summary": "Merge guest wishlist items",
         "description": "Merges wishlist entries saved locally by a guest into the wishlist of the customer who just logged in. Same normalisation and deduplication as add. Items with an invalid productId, an unknown product or a malformed configuration are skipped; only the first 100 items are processed. Returns the full wishlist. Requires a logged-in customer (sw-context-token header of a customer session); guests get 403 CHECKOUT__CUSTOMER_NOT_LOGGED_IN.",
         "operationId": "shopbite.wishlist.merge",
@@ -277,14 +295,18 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["items"],
+                "required": [
+                  "items"
+                ],
                 "properties": {
                   "items": {
                     "type": "array",
                     "maxItems": 100,
                     "items": {
                       "type": "object",
-                      "required": ["productId"],
+                      "required": [
+                        "productId"
+                      ],
                       "properties": {
                         "productId": {
                           "type": "string"
@@ -327,6 +349,296 @@
           },
           "403": {
             "description": "Customer is not logged in (CHECKOUT__CUSTOMER_NOT_LOGGED_IN)"
+          }
+        },
+        "security": [
+          {
+            "StoreApiKey": []
+          }
+        ]
+      }
+    },
+    "/shopbite/reservation/options": {
+      "post": {
+        "tags": [
+          "ShopBite"
+        ],
+        "summary": "Free times for a table",
+        "description": "The wished time when a table is free, else up to four near it. Reserves nothing.",
+        "operationId": "shopbite.reservation.options",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "people",
+                  "day",
+                  "time"
+                ],
+                "properties": {
+                  "people": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 500
+                  },
+                  "day": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "time": {
+                    "type": "string",
+                    "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+                    "description": "On the clock in the restaurant"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The options",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShopBiteReservationOptions"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "SHOPBITE__RESERVATION_INVALID: meta.field names the field"
+          },
+          "409": {
+            "description": "SHOPBITE__RESERVATIONS_OFF"
+          },
+          "429": {
+            "description": "SHOPBITE__RESERVATION_TOO_MANY_REQUESTS: header Retry-After and meta.retryAfter, seconds"
+          }
+        },
+        "security": [
+          {
+            "StoreApiKey": []
+          }
+        ]
+      }
+    },
+    "/shopbite/reservation": {
+      "post": {
+        "tags": [
+          "ShopBite"
+        ],
+        "summary": "Ask for a table",
+        "description": "A request: a table is held until the staff has answered or the hold time is over. The same attemptId again stores nothing.",
+        "operationId": "shopbite.reservation.request",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "attemptId",
+                  "people",
+                  "startsAt",
+                  "name",
+                  "phone"
+                ],
+                "properties": {
+                  "attemptId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{20,64}$",
+                    "description": "Random, once per form"
+                  },
+                  "people": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 500
+                  },
+                  "startsAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "With an offset, as in the option"
+                  },
+                  "roomId": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{32}$"
+                  },
+                  "name": {
+                    "type": "string",
+                    "maxLength": 100
+                  },
+                  "phone": {
+                    "type": "string",
+                    "maxLength": 40
+                  },
+                  "note": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "nullable": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This attempt is stored already, as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShopBiteReservationRequested"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The stored request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShopBiteReservationRequested"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "SHOPBITE__RESERVATION_INVALID: meta.field names the field"
+          },
+          "409": {
+            "description": "SHOPBITE__RESERVATIONS_OFF, or SHOPBITE__RESERVATION_NOT_AVAILABLE with an answer of the options in meta"
+          },
+          "429": {
+            "description": "SHOPBITE__RESERVATION_TOO_MANY_REQUESTS: header Retry-After and meta.retryAfter, seconds"
+          },
+          "503": {
+            "description": "SHOPBITE__RESERVATION_BUSY: nothing is stored, send the same request again"
+          }
+        },
+        "security": [
+          {
+            "StoreApiKey": []
+          }
+        ]
+      }
+    },
+    "/shopbite/reservation/status": {
+      "post": {
+        "tags": [
+          "ShopBite"
+        ],
+        "summary": "What has become of a table request",
+        "description": "Without name, number and note.",
+        "operationId": "shopbite.reservation.status",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "code"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "maxLength": 100
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The reservation as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShopBiteReservationStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "SHOPBITE__RESERVATION_INVALID: meta.field names the field"
+          },
+          "404": {
+            "description": "SHOPBITE__RESERVATION_NOT_FOUND: also for a wrong code"
+          },
+          "409": {
+            "description": "SHOPBITE__RESERVATIONS_OFF"
+          },
+          "429": {
+            "description": "SHOPBITE__RESERVATION_TOO_MANY_REQUESTS: header Retry-After and meta.retryAfter, seconds"
+          }
+        },
+        "security": [
+          {
+            "StoreApiKey": []
+          }
+        ]
+      }
+    },
+    "/shopbite/reservation/cancel": {
+      "post": {
+        "tags": [
+          "ShopBite"
+        ],
+        "summary": "Cancel a table request or reservation",
+        "description": "Until the visit begins.",
+        "operationId": "shopbite.reservation.cancel",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "code"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "maxLength": 100
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The reservation as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShopBiteReservationStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "SHOPBITE__RESERVATION_INVALID: meta.field names the field"
+          },
+          "404": {
+            "description": "SHOPBITE__RESERVATION_NOT_FOUND: also for a wrong code"
+          },
+          "409": {
+            "description": "SHOPBITE__RESERVATIONS_OFF, or SHOPBITE__RESERVATION_STEP_NOT_POSSIBLE with the status in meta.reservation"
+          },
+          "429": {
+            "description": "SHOPBITE__RESERVATION_TOO_MANY_REQUESTS: header Retry-After and meta.retryAfter, seconds"
+          },
+          "503": {
+            "description": "SHOPBITE__RESERVATION_BUSY: send the same request again"
           }
         },
         "security": [
@@ -390,7 +702,10 @@
                 },
                 "fulfillment": {
                   "type": "string",
-                  "enum": ["delivery", "pickup"]
+                  "enum": [
+                    "delivery",
+                    "pickup"
+                  ]
                 },
                 "leadTimeMinutes": {
                   "type": "integer",
@@ -399,7 +714,11 @@
                   "description": "Minutes until the order is delivered or ready for pickup"
                 }
               },
-              "required": ["id", "fulfillment", "leadTimeMinutes"]
+              "required": [
+                "id",
+                "fulfillment",
+                "leadTimeMinutes"
+              ]
             }
           },
           "preorderDays": {
@@ -407,9 +726,32 @@
             "minimum": 0,
             "maximum": 14,
             "description": "For how many days after today the shop takes orders: 0 = only for today, 1 = today and tomorrow. Another day is wished for with shopbiteWishedAt in the request that places the order (/checkout/order)."
+          },
+          "reservations": {
+            "type": "object",
+            "description": "What a form for table requests needs. Only there while guests can ask for a table online.",
+            "required": [
+              "largestGroup",
+              "daysAhead"
+            ],
+            "properties": {
+              "largestGroup": {
+                "type": "integer",
+                "description": "The largest group that can ask online"
+              },
+              "daysAhead": {
+                "type": "integer",
+                "description": "For how many days after today"
+              }
+            }
           }
         },
-        "required": ["isCheckoutEnabled", "menuCategoryId", "shippingMethods", "preorderDays"]
+        "required": [
+          "isCheckoutEnabled",
+          "menuCategoryId",
+          "shippingMethods",
+          "preorderDays"
+        ]
       },
       "BusinessHour": {
         "type": "object",
@@ -655,10 +997,14 @@
           },
           "apiAlias": {
             "type": "string",
-            "enum": ["shopbite_main_variant"]
+            "enum": [
+              "shopbite_main_variant"
+            ]
           }
         },
-        "required": ["id"]
+        "required": [
+          "id"
+        ]
       },
       "ShopBiteWishlistItem": {
         "type": "object",
@@ -695,10 +1041,19 @@
           },
           "apiAlias": {
             "type": "string",
-            "enum": ["shopbite_wishlist_entry"]
+            "enum": [
+              "shopbite_wishlist_entry"
+            ]
           }
         },
-        "required": ["id", "productId", "productNumber", "without", "extras", "createdAt"]
+        "required": [
+          "id",
+          "productId",
+          "productNumber",
+          "without",
+          "extras",
+          "createdAt"
+        ]
       },
       "ShopBiteWishlist": {
         "type": "object",
@@ -711,10 +1066,206 @@
           },
           "apiAlias": {
             "type": "string",
-            "enum": ["shopbite_wishlist"]
+            "enum": [
+              "shopbite_wishlist"
+            ]
           }
         },
-        "required": ["elements"]
+        "required": [
+          "elements"
+        ]
+      },
+      "ShopBiteReservationOptions": {
+        "type": "object",
+        "required": [
+          "timeZone",
+          "people",
+          "wished",
+          "options",
+          "reason"
+        ],
+        "properties": {
+          "timeZone": {
+            "type": "string",
+            "example": "Europe/Berlin"
+          },
+          "people": {
+            "type": "integer"
+          },
+          "wished": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "free",
+              "taken",
+              "tooSoon",
+              "tooFar",
+              "holiday",
+              "closed",
+              "between",
+              null
+            ],
+            "description": "What is with the wished time; null when it was not looked at"
+          },
+          "options": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "type": "object",
+              "required": [
+                "day",
+                "startsAt",
+                "endsAt",
+                "room",
+                "table"
+              ],
+              "properties": {
+                "day": {
+                  "type": "string",
+                  "format": "date",
+                  "description": "The day whose service it belongs to"
+                },
+                "startsAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "endsAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "room": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "name"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{32}$"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "table": {
+                  "type": "object",
+                  "required": [
+                    "name"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "reason": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "groupTooLarge",
+              "nothingFree",
+              "tooManyRequests",
+              null
+            ],
+            "description": "Exactly when there are no options: please call"
+          }
+        }
+      },
+      "ShopBiteReservationStatus": {
+        "type": "object",
+        "required": [
+          "state",
+          "timeZone",
+          "day",
+          "startsAt",
+          "endsAt",
+          "people",
+          "tables",
+          "holdUntil",
+          "canCancel"
+        ],
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "requested",
+              "confirmed",
+              "declined",
+              "expired",
+              "cancelled",
+              "over"
+            ]
+          },
+          "timeZone": {
+            "type": "string"
+          },
+          "day": {
+            "type": "string",
+            "format": "date"
+          },
+          "startsAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "endsAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "people": {
+            "type": "integer"
+          },
+          "tables": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "roomName"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "roomName": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "holdUntil": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "Only while requested"
+          },
+          "canCancel": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ShopBiteReservationRequested": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ShopBiteReservationStatus"
+          },
+          {
+            "type": "object",
+            "required": [
+              "code"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "description": "The only key to the reservation, a secret of the guest"
+              }
+            }
+          }
+        ]
       }
     },
     "securitySchemes": {
