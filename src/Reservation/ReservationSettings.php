@@ -17,13 +17,15 @@ final readonly class ReservationSettings
 {
     public const string OFF = 'off';
     public const string BOOK = 'book';
+    /** The book, and guests ask for tables online. */
+    public const string ONLINE = 'online';
 
     public const int MAX_PEOPLE = 500;
     public const int MIN_MINUTES = 15;
     public const int MAX_MINUTES = 720;
 
     /** What this version of the plugin can do beyond its first book, for clients that meet older ones. */
-    private const array FEATURES = ['freeTimes', 'walkIn', 'restore', 'resume'];
+    private const array FEATURES = ['freeTimes', 'walkIn', 'restore', 'resume', 'requests'];
 
     /** Hours without a deletion after which the client warns: the daily task missed a run. */
     private const int DELETION_OVERDUE_HOURS = 48;
@@ -38,7 +40,22 @@ final readonly class ReservationSettings
     ];
 
     /**
-     * @param Durations $durations
+     * What guests can ask for online: field => column, default, smallest and largest value. The
+     * minimum notice leaves the staff at least half an hour to answer (GuestTimes::holdUntil()).
+     *
+     * @var array<string, array{string, int, int, int}>
+     */
+    private const array ONLINE_FIELDS = [
+        'minimumNoticeMinutes' => ['minimum_notice_minutes', 120, 60, 10080],
+        'daysAhead' => ['days_ahead', 60, 1, VisitTime::MAX_DAYS_AHEAD - 1],
+        'lastArrivalMinutes' => ['last_arrival_minutes', 60, 0, self::MAX_MINUTES],
+        'largestOnlineGroup' => ['largest_online_group', 9, 1, self::MAX_PEOPLE],
+        'holdMinutes' => ['hold_minutes', 120, 15, 1440],
+    ];
+
+    /**
+     * @param Durations          $durations
+     * @param array<string, int> $online    by the names of ONLINE_FIELDS; the default for what is missing
      */
     public function __construct(
         public string $mode = self::OFF,
@@ -47,7 +64,58 @@ final readonly class ReservationSettings
         public int $tablesRevision = 0,
         private ?\DateTimeImmutable $lastDeletionAt = null,
         private ?\DateTimeImmutable $createdAt = null,
+        private array $online = [],
     ) {
+    }
+
+    /** How long before a visit guests can ask for it at the latest. */
+    public function minimumNoticeMinutes(): int
+    {
+        return $this->online('minimumNoticeMinutes');
+    }
+
+    /** For how many days after today. */
+    public function daysAhead(): int
+    {
+        return $this->online('daysAhead');
+    }
+
+    /** How long before closing guests can arrive at the latest. */
+    public function lastArrivalMinutes(): int
+    {
+        return $this->online('lastArrivalMinutes');
+    }
+
+    public function largestOnlineGroup(): int
+    {
+        return $this->online('largestOnlineGroup');
+    }
+
+    /** How many minutes of opening time a request holds its table. */
+    public function holdMinutes(): int
+    {
+        return $this->online('holdMinutes');
+    }
+
+    /**
+     * @return array<string, int> column => value
+     */
+    public function onlineColumns(): array
+    {
+        $columns = [];
+        foreach (self::ONLINE_FIELDS as $field => [$column]) {
+            $columns[$column] = $this->online($field);
+        }
+
+        return $columns;
+    }
+
+    /**
+     * @param key-of<self::ONLINE_FIELDS> $field
+     */
+    private function online(string $field): int
+    {
+        return $this->online[$field] ?? self::ONLINE_FIELDS[$field][1];
     }
 
     /**
@@ -68,7 +136,14 @@ final readonly class ReservationSettings
             int()->coerce($row['tables_revision']),
             ReservationStore::moment($row['last_deletion_at']),
             ReservationStore::moment($row['created_at']),
+            // Not there yet while an update has brought the code and not run its migration.
+            array_map(static fn (array $field): int => int()->coerce($row[$field[0]] ?? $field[1]), self::ONLINE_FIELDS),
         );
+    }
+
+    public function isOnline(): bool
+    {
+        return $this->mode === self::ONLINE;
     }
 
     public function isOn(): bool
@@ -103,20 +178,28 @@ final readonly class ReservationSettings
      */
     public function with(array $body): self
     {
-        $fields = new RequestFields($body, ['reservations', 'durations', 'deleteAfterDays']);
+        $fields = new RequestFields($body, ['reservations', 'durations', 'deleteAfterDays', ...array_keys(self::ONLINE_FIELDS)]);
         if ($body === []) {
             throw $fields->invalid('*', 'has nothing to change.');
         }
 
+        $online = $this->online;
+        foreach (self::ONLINE_FIELDS as $field => [, , $min, $max]) {
+            if (\array_key_exists($field, $body)) {
+                $online[$field] = $fields->int($field, $min, $max);
+            }
+        }
+
         return new self(
             \array_key_exists('reservations', $body)
-                ? $fields->matching('reservations', '/^(' . self::OFF . '|' . self::BOOK . ')$/D', 'must be "off" or "book".')
+                ? $fields->matching('reservations', '/^(' . self::OFF . '|' . self::BOOK . '|' . self::ONLINE . ')$/D', 'must be "off", "book" or "online".')
                 : $this->mode,
             \array_key_exists('durations', $body) ? self::durationsFrom($fields) : $this->durations,
             \array_key_exists('deleteAfterDays', $body) ? $fields->int('deleteAfterDays', 1, 365) : $this->deleteAfterDays,
             $this->tablesRevision,
             $this->lastDeletionAt,
             $this->createdAt,
+            $online,
         );
     }
 
@@ -133,6 +216,7 @@ final readonly class ReservationSettings
             ...($this->isOn() ? ['features' => self::FEATURES] : []),
             'durations' => $this->durations,
             'deleteAfterDays' => $this->deleteAfterDays,
+            ...($this->isOn() ? array_combine(array_keys(self::ONLINE_FIELDS), array_values($this->onlineColumns())) : []),
             'deletion' => [
                 'lastRunAt' => $this->lastDeletionAt?->setTimezone($timeZone)->format(\DATE_ATOM),
                 'overdue' => $since !== null && $now->getTimestamp() - $since->getTimestamp() > 3600 * self::DELETION_OVERDUE_HOURS,

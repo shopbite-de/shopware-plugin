@@ -1,0 +1,479 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ShopBite\Tests\Unit\Reservation;
+
+use Doctrine\DBAL\Driver\AbstractException;
+use Doctrine\DBAL\Exception\TableNotFoundException;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\UsesNamespace;
+use PHPUnit\Framework\TestCase;
+use ShopBite\BusinessHour\BusinessHourCollection;
+use ShopBite\BusinessHour\BusinessHourEntity;
+use ShopBite\Reservation\Guest\GuestCode;
+use ShopBite\Reservation\Guest\GuestDesk;
+use ShopBite\Reservation\Guest\GuestLimits;
+use ShopBite\Reservation\Guest\SalesChannel\GuestReservationRoute;
+use ShopBite\Reservation\ReservationSettings;
+use Shopware\Core\Framework\Context;
+use Shopware\Core\Framework\RateLimiter\Exception\RateLimitExceededException;
+use Shopware\Core\Framework\RateLimiter\RateLimiter;
+use Shopware\Core\System\SalesChannel\SalesChannelContext;
+use Shopware\Core\System\StateMachine\Aggregation\StateMachineState\StateMachineStateCollection;
+use Shopware\Core\System\StateMachine\StateMachineRegistry;
+use Shopware\Core\System\StateMachine\Transition;
+use Symfony\Component\Clock\MockClock;
+use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\Routing\Attribute\Route;
+
+/**
+ * The guest routes with everything behind them but the database: the table in the doc comment of
+ * GuestDesk, and what the answers say. Two guests at once: tests/EndToEnd/reservations.mjs.
+ */
+#[CoversClass(GuestReservationRoute::class)]
+#[CoversClass(GuestDesk::class)]
+#[UsesNamespace('ShopBite')]
+class GuestReservationRouteTest extends TestCase
+{
+    use GuestDeskFixture;
+
+    private const string CHANNEL = '0190000000007000800000000000b001';
+    private const string ID = '0190000000007000800000000000c001';
+    private const string TABLE_1 = '0190000000007000800000000000d001';
+    private const string TABLE_2 = '0190000000007000800000000000d002';
+    private const string ROOM = '0190000000007000800000000000e001';
+    private const array REQUEST = ['attemptId' => 'Zk3f0aQ9_sX-81mPq7Tr', 'people' => 2, 'startsAt' => '2027-01-02T19:00:00+01:00', 'name' => 'Anna Muster', 'phone' => '030 1234567', 'note' => 'Window'];
+
+    private string $mode = 'online';
+    /** @var array<string, ?string> */
+    private array $reservation = [];
+    private bool $isStored = false;
+    /** @var list<string> the numbers of the unanswered requests */
+    private array $phones = [];
+    /** @var list<array<string, ?string>> */
+    private array $uses = [];
+    private ?string $overLimit = null;
+    /** @var list<string> */
+    private array $limits = [];
+    /** @var list<string> */
+    private array $transitions = [];
+    private FakeConnection $connection;
+    private GuestReservationRoute $route;
+    private GuestDesk $desk;
+
+    protected function setUp(): void
+    {
+        $this->connection = new FakeConnection($this->read(...));
+        $limiter = $this->createStub(RateLimiter::class);
+        $limiter->method('ensureAccepted')->willReturnCallback(function (string $limit): void {
+            $this->limits[] = $limit;
+            if ($limit === $this->overLimit) {
+                throw new RateLimitExceededException(time() + 60);
+            }
+        });
+        $stateMachine = $this->createStub(StateMachineRegistry::class);
+        $stateMachine->method('transition')->willReturnCallback(function (Transition $transition): StateMachineStateCollection {
+            $this->transitions[] = $transition->getTransitionName();
+            $this->reservation['state'] = 'cancelled';
+
+            return new StateMachineStateCollection();
+        });
+        // Saturday 17:00-22:00, the next open day is the Monday after.
+        $hours = new BusinessHourCollection();
+        foreach ([[6, '17:00', '22:00'], [1, '17:00', '22:00']] as [$day, $opens, $closes]) {
+            $hour = new BusinessHourEntity();
+            $hour->setUniqueIdentifier('day' . $day);
+            $hour->assign(['dayOfWeek' => $day, 'openingTime' => $opens, 'closingTime' => $closes]);
+            $hours->add($hour);
+        }
+        $this->desk = $this->guestDesk($this->connection, $hours, $limiter, $stateMachine, new MockClock('2027-01-02T12:00:00+01:00'));
+        $this->route = new GuestReservationRoute($this->desk, new GuestLimits($limiter));
+    }
+
+    public function testEveryRouteIsAPostSoThatNoCodeIsInAnAddress(): void
+    {
+        $class = new \ReflectionClass(GuestReservationRoute::class);
+
+        self::assertSame(['POST'], $class->getAttributes(Route::class)[0]->getArguments()['methods']);
+        foreach ($class->getMethods(\ReflectionMethod::IS_PUBLIC) as $method) {
+            foreach ($method->getAttributes(Route::class) as $attribute) {
+                self::assertArrayNotHasKey('methods', $attribute->getArguments());
+                self::assertStringNotContainsString('{', $attribute->getArguments()['path']);
+            }
+        }
+    }
+
+    public function testTheFormKnowsTheLargestTableAndIsThereOnlyForGuests(): void
+    {
+        self::assertSame(['largestGroup' => 4, 'daysAhead' => 60], $this->desk->form(self::CHANNEL));
+        foreach (['off', 'book'] as $this->mode) {
+            self::assertNull($this->desk->form(self::CHANNEL));
+        }
+    }
+
+    public function testTheConfigAnswersWhileAnUpdateHasNotCreatedTheTables(): void
+    {
+        $missing = new FakeConnection(static fn (): never => throw new TableNotFoundException(new class ('', '42S02', 1146) extends AbstractException {}, null));
+
+        self::assertNull($this->guestDesk($missing)->form(self::CHANNEL));
+        self::assertFalse(ReservationSettings::fromRow(['mode' => 'book', 'durations' => '[{"upToPeople":null,"minutes":90}]', 'delete_after_days' => '30', 'tables_revision' => '1', 'last_deletion_at' => null, 'created_at' => '2027-01-01 12:00:00.000'])->isOnline());
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function routes(): iterable
+    {
+        yield 'options' => ['options'];
+        yield 'request' => ['request'];
+        yield 'status' => ['status'];
+        yield 'cancel' => ['cancel'];
+    }
+
+    #[DataProvider('routes')]
+    public function testOffForGuestsUnlessTheRestaurantTakesRequests(string $route): void
+    {
+        foreach (['off', 'book'] as $this->mode) {
+            self::assertSame([409, 'SHOPBITE__RESERVATIONS_OFF'], self::seen($this->call($route)));
+        }
+        self::assertSame([], $this->writes());
+    }
+
+    #[DataProvider('routes')]
+    public function testTheLimitComesBeforeAnythingIsRead(string $route): void
+    {
+        $this->overLimit = 'shopbite_reservation_ask';
+        $response = $this->call($route);
+
+        self::assertSame([429, 'SHOPBITE__RESERVATION_TOO_MANY_REQUESTS'], self::seen($response));
+        self::assertSame('no-store, private', $response->headers->get('Cache-Control'));
+        self::assertGreaterThan(50, (int) $response->headers->get('Retry-After'));
+        self::assertSame([], $this->connection->statements);
+    }
+
+    public function testARequestIsStoredUnderTheLockAndNamesItsTable(): void
+    {
+        $response = $this->call('request');
+        $answer = self::json($response);
+
+        self::assertSame(201, $response->getStatusCode());
+        self::assertSame('no-store, private', $response->headers->get('Cache-Control'));
+        self::assertSame(self::ID, new GuestCode('secret')->reservationId($answer['code']));
+        self::assertSame([
+            'state' => 'requested',
+            'timeZone' => 'Europe/Berlin',
+            'day' => '2027-01-02',
+            'startsAt' => '2027-01-02T19:00:00+01:00',
+            'endsAt' => '2027-01-02T21:00:00+01:00',
+            'people' => 2,
+            'tables' => [['name' => 'T1', 'roomName' => 'R']],
+            'holdUntil' => '2027-01-02T18:30:00+01:00',
+            'canCancel' => true,
+        ], \array_slice($answer, 1));
+
+        $insert = (int) $this->connection->position('INSERT INTO shopbite_reservation (');
+        self::assertGreaterThan($this->connection->position('BEGIN'), $insert);
+        self::assertLessThan($this->connection->position('COMMIT'), $insert);
+        $stored = $this->connection->parameters[$insert];
+        self::assertSame(['requested', '2027-01-02 17:30:00.000', 1], [$stored['state'], $stored['holdUntil'], $stored['isOnline']]);
+        // The calendar is read before the lock, because the staff waits for it.
+        self::assertSame(['shopbite_reservation_ask', 'shopbite_reservation_send', 'shopbite_reservation_send_daily'], $this->limits);
+    }
+
+    public function testTheSameAttemptIsTheSameReservationWhateverElseIsSent(): void
+    {
+        $this->isStored = true;
+        $this->reservation = ['state' => 'declined'];
+        $response = $this->call('request', ['people' => 400, 'startsAt' => '2030-01-02T19:00:00+01:00']);
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame('declined', self::json($response)['state']);
+        self::assertSame(self::ID, new GuestCode('secret')->reservationId(self::json($response)['code']));
+        self::assertSame(['shopbite_reservation_ask'], $this->limits);
+        self::assertSame([], $this->writes());
+    }
+
+    /**
+     * @return iterable<string, array{array<string, mixed>, ?string}> body, reason
+     */
+    public static function refusedWithoutTheLock(): iterable
+    {
+        yield 'group too large' => [['people' => 5], 'groupTooLarge'];
+        yield 'too soon' => [['startsAt' => '2027-01-02T13:00:00+01:00'], null];
+        yield 'closed' => [['startsAt' => '2027-01-02T23:00:00+01:00'], null];
+        yield 'too far' => [['startsAt' => '2027-06-05T19:00:00+02:00'], 'nothingFree'];
+        yield 'room that is not there' => [['roomId' => self::ID], null];
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     */
+    #[DataProvider('refusedWithoutTheLock')]
+    public function testWhatIsNotOfferedIsRefusedWithoutTheLockAndTheLimit(array $body, ?string $reason): void
+    {
+        $response = $this->call('request', $body);
+
+        self::assertSame([409, 'SHOPBITE__RESERVATION_NOT_AVAILABLE'], self::seen($response));
+        self::assertSame($reason, self::meta($response)['reason']);
+        self::assertSame($reason === null, self::meta($response)['options'] !== []);
+        self::assertSame(['shopbite_reservation_ask'], $this->limits);
+        self::assertNull($this->connection->position('BEGIN'));
+    }
+
+    public function testATakenTimeIsRefusedWithTheNearestOnes(): void
+    {
+        // Both tables until 20:00: the first free start is then.
+        $this->uses = [self::use(self::TABLE_1), self::use(self::TABLE_2)];
+        $meta = self::meta($this->call('request'));
+
+        self::assertSame(['taken', null], [$meta['wished'], $meta['reason']]);
+        self::assertSame(['20:00', '20:30', '21:00'], array_map(static fn (array $option): string => substr($option['startsAt'], 11, 5), $meta['options']));
+        self::assertSame(['day' => '2027-01-02', 'startsAt' => '2027-01-02T20:00:00+01:00', 'endsAt' => '2027-01-02T22:00:00+01:00', 'room' => ['id' => self::ROOM, 'name' => 'R'], 'table' => ['name' => 'T1']], $meta['options'][0]);
+    }
+
+    public function testAFullDeskAndAFullTelephoneNumberLookTheSame(): void
+    {
+        $this->phones = array_fill(0, 20, '');
+        $full = $this->call('request');
+        self::assertSame(['shopbite_reservation_ask'], $this->limits);
+        $this->phones = ['+49 30 1234567', '030/1234567'];
+        $ofThisNumber = $this->call('request');
+
+        self::assertSame([409, 'SHOPBITE__RESERVATION_NOT_AVAILABLE'], self::seen($full));
+        self::assertSame('tooManyRequests', self::meta($full)['reason']);
+        self::assertSame($full->getContent(), $ofThisNumber->getContent());
+        self::assertSame([], $this->writes());
+    }
+
+    public function testTooManyRequestsOfOneClient(): void
+    {
+        $this->overLimit = 'shopbite_reservation_send_daily';
+
+        self::assertSame([429, 'SHOPBITE__RESERVATION_TOO_MANY_REQUESTS'], self::seen($this->call('request')));
+        self::assertNull($this->connection->position('BEGIN'));
+    }
+
+    public function testOptions(): void
+    {
+        $wished = self::json($this->call('options'));
+        self::assertSame(['free', null, 1], [$wished['wished'], $wished['reason'], \count($wished['options'])]);
+
+        // Closed on Sunday: the same time on the next open days.
+        $sunday = self::json($this->call('options', ['day' => '2027-01-03']));
+        self::assertSame('closed', $sunday['wished']);
+        self::assertSame(['2027-01-04T19:00:00+01:00', '2027-01-09T19:00:00+01:00', '2027-01-11T19:00:00+01:00'], array_column($sunday['options'], 'startsAt'));
+
+        $large = self::json($this->call('options', ['people' => 5]));
+        self::assertSame([null, [], 'groupTooLarge'], [$large['wished'], $large['options'], $large['reason']]);
+    }
+
+    /**
+     * @return iterable<string, array{string, array<string, mixed>, string}>
+     */
+    public static function wrongBodies(): iterable
+    {
+        yield 'no day' => ['options', ['day' => null], 'day'];
+        yield 'no time' => ['options', ['time' => '24:00'], 'time'];
+        yield 'nobody' => ['options', ['people' => 0], 'people'];
+        yield 'a note that is too long' => ['request', ['note' => str_repeat('x', 201)], 'note'];
+        yield 'no code' => ['status', ['code' => ''], 'code'];
+        yield 'a book as code' => ['cancel', ['code' => str_repeat('x', 101)], 'code'];
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     */
+    #[DataProvider('wrongBodies')]
+    public function testWrongBodyNamesTheField(string $route, array $body, string $field): void
+    {
+        $response = $this->call($route, $body);
+
+        self::assertSame([400, 'SHOPBITE__RESERVATION_INVALID'], self::seen($response));
+        self::assertSame($field, self::meta($response)['field']);
+    }
+
+    /**
+     * @return iterable<string, array{array<string, ?string>, array{string, int, bool}}> stored, then state, tables, can be cancelled
+     */
+    public static function shownStates(): iterable
+    {
+        yield 'requested' => [['state' => 'requested'], ['requested', 1, true]];
+        yield 'the hold time is over, nobody has written it down' => [['state' => 'requested', 'hold_until' => '2027-01-02 11:00:00.000'], ['expired', 0, true]];
+        yield 'expired' => [['state' => 'expired', 'hold_until' => '2027-01-02 10:00:00.000'], ['expired', 0, true]];
+        yield 'confirmed' => [['state' => 'confirmed'], ['confirmed', 1, true]];
+        yield 'declined' => [['state' => 'declined'], ['declined', 0, false]];
+        yield 'cancelled' => [['state' => 'cancelled'], ['cancelled', 0, false]];
+        yield 'seated' => [['state' => 'seated'], ['confirmed', 1, false]];
+        yield 'freed' => [['state' => 'seated', 'freed_at' => '2027-01-02 10:00:00.000'], ['over', 0, false]];
+        yield 'no-show' => [['state' => 'no_show'], ['over', 0, false]];
+        yield 'over' => [['state' => 'confirmed', 'starts_at' => '2027-01-02 09:00:00.000', 'ends_at' => '2027-01-02 11:00:00.000'], ['over', 0, false]];
+    }
+
+    /**
+     * @param array<string, ?string>   $stored
+     * @param array{string, int, bool} $expected
+     */
+    #[DataProvider('shownStates')]
+    public function testStatus(array $stored, array $expected): void
+    {
+        $this->reservation = $stored;
+        $response = $this->call('status');
+        $answer = self::json($response);
+
+        self::assertSame($expected, [$answer['state'], \count($answer['tables']), $answer['canCancel']]);
+        foreach (['Anna', '1234567', 'Window', 'code', self::ID] as $secret) {
+            self::assertStringNotContainsString($secret, (string) $response->getContent());
+        }
+    }
+
+    public function testAWrongCodeAndOneOfNothingGetTheSameAnswer(): void
+    {
+        $wrong = $this->call('status', ['code' => str_repeat('A', 43)]);
+        $this->reservation = ['id' => null];
+        $deleted = $this->call('status');
+
+        self::assertSame([404, 'SHOPBITE__RESERVATION_NOT_FOUND'], self::seen($wrong));
+        self::assertSame($wrong->getContent(), $deleted->getContent());
+    }
+
+    public function testTheGuestCancels(): void
+    {
+        $this->reservation = ['state' => 'confirmed'];
+        $first = $this->call('cancel');
+        $again = $this->call('cancel');
+
+        self::assertSame([200, 'cancelled'], [$first->getStatusCode(), self::json($first)['state']]);
+        self::assertSame($first->getContent(), $again->getContent());
+        self::assertSame(['cancel'], $this->transitions);
+        $update = $this->connection->parameters[(int) $this->connection->position('UPDATE shopbite_reservation SET')];
+        self::assertSame(['guest', null, '2027-01-02 11:00:00.000'], [$update['cancelled_by'], $update['hold_until'], $update['cancelled_at']]);
+    }
+
+    public function testNoCancellationOnceTheVisitHasBegun(): void
+    {
+        $this->reservation = ['state' => 'confirmed', 'starts_at' => '2027-01-02 11:00:00.000', 'ends_at' => '2027-01-02 13:00:00.000'];
+        $response = $this->call('cancel');
+
+        self::assertSame([409, 'SHOPBITE__RESERVATION_STEP_NOT_POSSIBLE'], self::seen($response));
+        self::assertSame('confirmed', self::meta($response)['reservation']['state']);
+        self::assertStringNotContainsString('Anna', (string) $response->getContent());
+        self::assertSame([], $this->transitions);
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     */
+    private function call(string $route, array $body = []): JsonResponse
+    {
+        $context = $this->createStub(SalesChannelContext::class);
+        $context->method('getSalesChannelId')->willReturn(self::CHANNEL);
+        $context->method('getContext')->willReturn(Context::createDefaultContext());
+        $code = ['code' => new GuestCode('secret')->of(self::ID)];
+        $body = [...match ($route) {
+            'options' => ['people' => 2, 'day' => '2027-01-02', 'time' => '19:00'],
+            'request' => self::REQUEST,
+            default => $code,
+        }, ...$body];
+        $request = new Request([], $body, [], [], [], ['REMOTE_ADDR' => '192.0.2.7']);
+
+        return match ($route) {
+            'options' => $this->route->options($request, $context),
+            'request' => $this->route->request($request, $context),
+            'status' => $this->route->status($request, $context),
+            default => $this->route->cancel($request, $context),
+        };
+    }
+
+    /**
+     * @param array<array-key, mixed> $parameters
+     */
+    private function read(string $sql, array $parameters): mixed
+    {
+        $table = static fn (string $id, string $name): array => ['id' => $id, 'name' => $name, 'room_id' => self::ROOM, 'room_name' => 'R', 'min_people' => '1', 'max_people' => '4', 'active' => '1'];
+
+        return match (true) {
+            str_contains($sql, 'FROM sales_channel ') => ['id' => $parameters['id']],
+            str_contains($sql, 'SELECT * FROM shopbite_reservation_settings') => [
+                'mode' => $this->mode,
+                'durations' => '[{"upToPeople":null,"minutes":120}]',
+                'delete_after_days' => '10',
+                'tables_revision' => '1',
+                'last_deletion_at' => null,
+                'created_at' => '2027-01-01 00:00:00.000',
+                'minimum_notice_minutes' => '120',
+                'days_ahead' => '60',
+                'last_arrival_minutes' => '60',
+                'largest_online_group' => '9',
+                'hold_minutes' => '120',
+            ],
+            str_contains($sql, 'attempt_id = :attempt') => $this->isStored ? self::ID : null,
+            str_contains($sql, 'SELECT r.phone') => $this->phones,
+            str_contains($sql, 'AS table_id') => $this->uses,
+            str_contains($sql, 'SELECT r.*') => \array_key_exists('id', $this->reservation) ? [] : [[
+                'id' => hex2bin(self::ID),
+                'revision' => '1',
+                'last_step' => null,
+                'state' => 'requested',
+                'day' => '2027-01-02',
+                'starts_at' => '2027-01-02 18:00:00.000',
+                'ends_at' => '2027-01-02 20:00:00.000',
+                'freed_at' => null,
+                'people' => '2',
+                'name' => 'Anna Muster',
+                'phone' => '030 1234567',
+                'note' => 'Window',
+                'is_online' => '1',
+                'hold_until' => '2027-01-02 17:30:00.000',
+                'cancelled_by' => null,
+                'created_at' => '2027-01-02 11:00:00.000',
+                ...$this->reservation,
+            ]],
+            str_contains($sql, 'SELECT a.reservation_id') => [['reservation_id' => hex2bin(self::ID), ...$table(self::TABLE_1, 'T1')]],
+            str_contains($sql, 'AS room_name') => [$table(self::TABLE_1, 'T1'), $table(self::TABLE_2, 'T2')],
+            default => null,
+        };
+    }
+
+    /**
+     * @return array<string, ?string>
+     */
+    private static function use(string $tableId): array
+    {
+        return ['table_id' => $tableId, 'reservation_id' => '0190000000007000800000000000c009', 'state' => 'confirmed', 'starts_at' => '2027-01-02 15:00:00.000', 'ends_at' => '2027-01-02 19:00:00.000', 'freed_at' => null];
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function writes(): array
+    {
+        return array_values(array_filter($this->connection->statements, static fn (string $sql): bool => preg_match('/^(INSERT|UPDATE|DELETE)/', $sql) === 1));
+    }
+
+    /**
+     * @return array{int, ?string}
+     */
+    private static function seen(JsonResponse $response): array
+    {
+        return [$response->getStatusCode(), self::json($response)['errors'][0]['code'] ?? null];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function meta(JsonResponse $response): array
+    {
+        return self::json($response)['errors'][0]['meta'];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function json(JsonResponse $response): array
+    {
+        return json_decode((string) $response->getContent(), true, 32, \JSON_THROW_ON_ERROR);
+    }
+}

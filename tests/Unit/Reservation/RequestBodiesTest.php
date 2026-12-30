@@ -25,6 +25,7 @@ use ShopBite\Time\IsoInstant;
 #[UsesClass(IsoInstant::class)]
 class RequestBodiesTest extends TestCase
 {
+    private const array GUEST = ['attemptId' => 'Zk3f0aQ9_sX-81mPq7Tr', 'people' => 2, 'startsAt' => '2027-01-02T19:00:00+01:00', 'name' => 'Anna Muster', 'phone' => '030 1234567'];
     private const string ID = '1a2b3c4d5e6f4a7b8c9d0e1f2a3b4c5d';
     private const string OTHER_ID = '2a2b3c4d5e6f4a7b8c9d0e1f2a3b4c5d';
     private const array ENTRY = ['attemptId' => 'attempt-1', 'people' => 4, 'startsAt' => '2027-01-02T19:00:00+01:00', 'name' => 'Anna Muster'];
@@ -109,6 +110,57 @@ class RequestBodiesTest extends TestCase
         self::assertSame([['upToPeople' => 6, 'minutes' => 100], ['upToPeople' => null, 'minutes' => 200]], $settings->durations);
     }
 
+    public function testWhatGuestsCanAskForChangesOneByOne(): void
+    {
+        $settings = new ReservationSettings()->with(['reservations' => 'online', 'holdMinutes' => 45])->with(['daysAhead' => 14]);
+        $answer = $settings->toArray(new \DateTimeZone('UTC'), new \DateTimeImmutable());
+
+        self::assertTrue($settings->isOnline());
+        self::assertSame([120, 14, 60, 9, 45], [$answer['minimumNoticeMinutes'], $answer['daysAhead'], $answer['lastArrivalMinutes'], $answer['largestOnlineGroup'], $answer['holdMinutes']]);
+        self::assertSame(['minimum_notice_minutes' => 120, 'days_ahead' => 14, 'last_arrival_minutes' => 60, 'largest_online_group' => 9, 'hold_minutes' => 45], $settings->onlineColumns());
+        self::assertFalse($settings->with(['reservations' => 'book'])->isOnline());
+        self::assertArrayNotHasKey('daysAhead', $settings->with(['reservations' => 'off'])->toArray(new \DateTimeZone('UTC'), new \DateTimeImmutable()));
+    }
+
+    /**
+     * @return iterable<string, array{array<string, mixed>, string}>
+     */
+    public static function wrongGuestEntries(): iterable
+    {
+        yield 'guessable attempt' => [['attemptId' => 'attempt-1'], 'attemptId'];
+        yield 'no name' => [['name' => ' '], 'name'];
+        yield 'no number' => [['phone' => null], 'phone'];
+        yield 'short number' => [['phone' => '012 345'], 'phone'];
+        yield 'text as number' => [['phone' => 'call me 0301234567'], 'phone'];
+        yield 'a table' => [['tableIds' => [self::ID]], '*'];
+        yield 'long note' => [['note' => str_repeat('x', 201)], 'note'];
+        yield 'nobody' => [['people' => 0], 'people'];
+    }
+
+    /**
+     * @param array<string, mixed> $change
+     */
+    #[DataProvider('wrongGuestEntries')]
+    public function testWrongRequestsOfGuests(array $change, string $field): void
+    {
+        self::assertStringStartsWith($field . ' ', self::refused(static fn (): Entry => Entry::byGuest([...self::GUEST, ...$change]))->getMessage());
+    }
+
+    public function testTheAttemptOfAGuestIsStoredAsAHashThatNoStaffEntryCanName(): void
+    {
+        $entry = Entry::byGuest(self::GUEST);
+
+        self::assertMatchesRegularExpression('/^[0-9a-f]{64}$/', $entry->attemptId);
+        self::assertNotSame(hash('sha256', self::GUEST['attemptId']), $entry->attemptId);
+    }
+
+    public function testOneTelephoneNumberInEveryWriting(): void
+    {
+        self::assertTrue(Entry::isSamePhone('+49 30 1234567', '030/1234567'));
+        self::assertTrue(Entry::isSamePhone('0049 (0)30 123-45-67', '030 1234567'));
+        self::assertFalse(Entry::isSamePhone('030 1234567', '030 1234568'));
+    }
+
     /**
      * @return iterable<string, array{array<string, mixed>, string}>
      */
@@ -116,7 +168,16 @@ class RequestBodiesTest extends TestCase
     {
         yield 'nothing' => [[], '*'];
         yield 'unknown' => [['mode' => 'book'], '*'];
-        yield 'online is not there yet' => [['reservations' => 'online'], 'reservations'];
+        yield 'unknown mode' => [['reservations' => 'auto'], 'reservations'];
+        yield 'too little notice' => [['minimumNoticeMinutes' => 59], 'minimumNoticeMinutes'];
+        yield 'too much notice' => [['minimumNoticeMinutes' => 10081], 'minimumNoticeMinutes'];
+        yield 'no day ahead' => [['daysAhead' => 0], 'daysAhead'];
+        yield 'further than the staff can' => [['daysAhead' => 366], 'daysAhead'];
+        yield 'last arrival after closing' => [['lastArrivalMinutes' => -1], 'lastArrivalMinutes'];
+        yield 'nobody online' => [['largestOnlineGroup' => 0], 'largestOnlineGroup'];
+        yield 'group as text' => [['largestOnlineGroup' => '9'], 'largestOnlineGroup'];
+        yield 'no time to answer' => [['holdMinutes' => 14], 'holdMinutes'];
+        yield 'held for more than a day' => [['holdMinutes' => 1441], 'holdMinutes'];
         yield 'null' => [['reservations' => null], 'reservations'];
         yield 'no days' => [['deleteAfterDays' => 0], 'deleteAfterDays'];
         yield 'too many days' => [['deleteAfterDays' => 366], 'deleteAfterDays'];
@@ -146,6 +207,11 @@ class RequestBodiesTest extends TestCase
             'tables_revision' => '3',
             'last_deletion_at' => null,
             'created_at' => '2027-01-01 12:00:00.000',
+            'minimum_notice_minutes' => '120',
+            'days_ahead' => '60',
+            'last_arrival_minutes' => '60',
+            'largest_online_group' => '9',
+            'hold_minutes' => '120',
         ];
         $deletion = static fn (array $changes, string $now): array => ReservationSettings::fromRow([...$row, ...$changes])
             ->toArray(new \DateTimeZone('Europe/Berlin'), new \DateTimeImmutable($now))['deletion'];

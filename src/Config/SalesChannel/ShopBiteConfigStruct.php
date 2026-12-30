@@ -25,6 +25,26 @@ final class ShopBiteConfigStruct extends Struct
         public readonly array $shippingMethods = [],
         /** For how many days after today the shop takes orders, 0 = only for today. */
         public readonly int $preorderDays = 0,
+        /**
+         * Only in the answer while guests can ask for a table online.
+         *
+         * @var array{largestGroup: int, daysAhead: int}|null
+         */
+        public readonly ?array $reservations = null,
     ) {
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    #[\Override]
+    public function jsonSerialize(): array
+    {
+        $values = parent::jsonSerialize();
+        if ($this->reservations === null) {
+            unset($values['reservations']);
+        }
+
+        return $values;
     }
 }

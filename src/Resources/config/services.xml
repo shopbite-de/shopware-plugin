@@ -34,6 +34,7 @@
             <argument key="$systemConfigService" type="service" id="Shopware\Core\System\SystemConfig\SystemConfigService" />
             <argument key="$leadTimes" type="service" id="ShopBite\Fulfillment\ShippingMethodLeadTimes" />
             <argument key="$settings" type="service" id="ShopBite\Settings\RestaurantSettings" />
+            <argument key="$guests" type="service" id="ShopBite\Reservation\Guest\GuestDesk" />
             <tag name="controller.service_arguments"/>
         </service>
 
@@ -120,11 +121,47 @@
             <argument key="$eventDispatcher" type="service" id="ShopBite\Reservation\DeferredEvents"/>
             <tag name="kernel.reset" method="reset"/>
         </service>
+        <service id="ShopBite\Reservation\BookWork">
+            <argument type="service" id="ShopBite\Reservation\ReservationStore"/>
+            <argument type="service" id="shopbite.reservation.state_machine"/>
+            <argument type="service" id="ShopBite\Reservation\DeferredEvents"/>
+        </service>
         <service id="ShopBite\Reservation\ReservationBook">
             <argument type="service" id="ShopBite\Reservation\ReservationStore"/>
             <argument type="service" id="ShopBite\Reservation\RestaurantCalendar"/>
-            <argument type="service" id="shopbite.reservation.state_machine"/>
-            <argument type="service" id="ShopBite\Reservation\DeferredEvents"/>
+            <argument type="service" id="ShopBite\Reservation\BookWork"/>
+        </service>
+        <!-- Guests ask for a table online -->
+        <service id="ShopBite\Reservation\Guest\GuestCode">
+            <argument>%kernel.secret%</argument>
+        </service>
+        <service id="ShopBite\Reservation\Guest\GuestLimits">
+            <argument type="service" id="shopware.rate_limiter"/>
+        </service>
+        <service id="ShopBite\Reservation\Guest\GuestDesk">
+            <argument type="service" id="ShopBite\Reservation\ReservationStore"/>
+            <argument type="service" id="ShopBite\Reservation\RestaurantCalendar"/>
+            <argument type="service" id="ShopBite\Reservation\BookWork"/>
+            <argument type="service" id="ShopBite\Reservation\Guest\GuestCode"/>
+            <argument type="service" id="ShopBite\Reservation\Guest\GuestLimits"/>
+        </service>
+        <service id="ShopBite\Reservation\Guest\SalesChannel\GuestReservationRoute" public="true">
+            <argument type="service" id="ShopBite\Reservation\Guest\GuestDesk"/>
+            <argument type="service" id="ShopBite\Reservation\Guest\GuestLimits"/>
+            <tag name="controller.service_arguments"/>
+        </service>
+        <service id="ShopBite\Reservation\Expiry\ExpireRequestsTask">
+            <tag name="shopware.scheduled.task"/>
+        </service>
+        <service id="ShopBite\Reservation\Expiry\RequestExpiry">
+            <argument type="service" id="ShopBite\Reservation\ReservationStore"/>
+            <argument type="service" id="ShopBite\Reservation\BookWork"/>
+        </service>
+        <service id="ShopBite\Reservation\Expiry\ExpireRequestsHandler">
+            <argument type="service" id="scheduled_task.repository"/>
+            <argument type="service" id="logger"/>
+            <argument type="service" id="ShopBite\Reservation\Expiry\RequestExpiry"/>
+            <tag name="messenger.message_handler"/>
         </service>
         <service id="ShopBite\Reservation\Api\ReservationRoute" public="true">
             <argument type="service" id="ShopBite\Reservation\ReservationBook"/>

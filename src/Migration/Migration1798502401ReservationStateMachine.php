@@ -37,12 +37,11 @@ final class Migration1798502401ReservationStateMachine extends MigrationStep
             ReservationStates::MACHINE,
             'Tischreservierung',
             'Table reservation',
-            [
-                StateMachineMigration::state(ReservationStates::CONFIRMED, 'Bestätigt', 'Confirmed'),
-                StateMachineMigration::state(ReservationStates::SEATED, 'Am Tisch', 'Seated'),
-                StateMachineMigration::state(ReservationStates::NO_SHOW, 'Nicht erschienen', 'Not shown up'),
-                StateMachineMigration::state(ReservationStates::CANCELLED, 'Storniert', 'Cancelled'),
-            ],
+            array_map(
+                static fn (string $state, array $names): array => StateMachineMigration::state($state, ...$names),
+                array_keys(ReservationStates::NAMES),
+                ReservationStates::NAMES,
+            ),
             array_map(
                 static fn (array $transition): array => StateMachineMigration::transition(...$transition),
                 ReservationStates::TRANSITIONS,

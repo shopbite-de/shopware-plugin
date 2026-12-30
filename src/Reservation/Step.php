@@ -9,6 +9,8 @@ namespace ShopBite\Reservation;
  */
 enum Step: string
 {
+    case Confirm = 'confirm';
+    case Decline = 'decline';
     case Cancel = 'cancel';
     case Seat = 'seat';
     case NoShow = 'no-show';
@@ -24,6 +26,8 @@ enum Step: string
     public function transition(string $state): ?string
     {
         return match ($this) {
+            self::Confirm => ReservationStates::ACTION_CONFIRM,
+            self::Decline => ReservationStates::ACTION_DECLINE,
             self::Cancel => ReservationStates::ACTION_CANCEL,
             self::Seat => ReservationStates::ACTION_SEAT,
             self::NoShow => $state === ReservationStates::SEATED ? ReservationStates::ACTION_TAKE_BACK : ReservationStates::ACTION_NO_SHOW,

@@ -85,8 +85,8 @@ final readonly class ReservationRoute
     {
         return $this->answer($salesChannelId, $context, function (\DateTimeZone $timeZone) use ($salesChannelId, $request, $context): array {
             $fields = new RequestFields($request->query->all(), ['day', 'until']);
-            $day = self::day($fields, 'day');
-            $until = $fields->has('until') ? self::day($fields, 'until') : $day;
+            $day = $fields->day('day');
+            $until = $fields->has('until') ? $fields->day('until') : $day;
             $utc = new \DateTimeZone('UTC');
             $more = (int) new \DateTimeImmutable($day, $utc)->diff(new \DateTimeImmutable($until, $utc))->format('%r%a');
             if ($more < 0 || $more >= self::MAX_DAYS) {
@@ -95,6 +95,13 @@ final readonly class ReservationRoute
 
             return $this->book->days($salesChannelId, $timeZone, $day, $more + 1, $context);
         });
+    }
+
+    /** @psalm-suppress PossiblyUnusedMethod */
+    #[Route(path: '/requests', name: 'requests', defaults: ['_acl' => [self::READ_PRIVILEGE]], methods: ['GET'])]
+    public function requests(string $salesChannelId, Context $context): JsonResponse
+    {
+        return $this->answer($salesChannelId, $context, fn (\DateTimeZone $timeZone): array => $this->book->requests($salesChannelId, $timeZone));
     }
 
     /** @psalm-suppress PossiblyUnusedMethod */
@@ -127,7 +134,7 @@ final readonly class ReservationRoute
             return $this->book->freeTimes(
                 $salesChannelId,
                 $timeZone,
-                self::day($fields, 'day'),
+                $fields->day('day'),
                 $fields->has('people') ? $fields->int('people', 1, ReservationSettings::MAX_PEOPLE) : null,
                 $fields->has('reservationId') ? $fields->id('reservationId') : null,
                 $context,
@@ -150,7 +157,7 @@ final readonly class ReservationRoute
     }
 
     /** @psalm-suppress PossiblyUnusedMethod */
-    #[Route(path: '/{id}/{step}', name: 'step', requirements: ['step' => 'cancel|seat|no-show|free|move|change|restore|resume'], defaults: ['_acl' => [self::UPDATE_PRIVILEGE]], methods: ['POST'])]
+    #[Route(path: '/{id}/{step}', name: 'step', requirements: ['step' => 'confirm|decline|cancel|seat|no-show|free|move|change|restore|resume'], defaults: ['_acl' => [self::UPDATE_PRIVILEGE]], methods: ['POST'])]
     public function step(string $salesChannelId, string $id, string $step, Request $request, Context $context): JsonResponse
     {
         return $this->answer($salesChannelId, $context, fn (\DateTimeZone $timeZone): array => $this->book->step(
@@ -170,7 +177,7 @@ final readonly class ReservationRoute
         $fields = new RequestFields($body, match ($step) {
             Step::Move => ['revision', 'startsAt', 'tableIds'],
             Step::Change => ['revision', 'people', 'name', 'phone', 'note', 'startsAt', 'tableIds'],
-            Step::Seat, Step::Restore, Step::Resume => ['revision', 'tableIds'],
+            Step::Confirm, Step::Seat, Step::Restore, Step::Resume => ['revision', 'tableIds'],
             default => ['revision'],
         });
         $request = new StepRequest(
@@ -225,14 +232,6 @@ final readonly class ReservationRoute
         }
 
         return new RequestFields($query, $allowed);
-    }
-
-    private static function day(RequestFields $fields, string $field): string
-    {
-        $day = $fields->matching($field, '/^2\d{3}-\d{2}-\d{2}$/D', 'must be a day like 2027-01-02.');
-        [$year, $month, $date] = array_map(\intval(...), explode('-', $day));
-
-        return checkdate($month, $date, $year) ? $day : throw $fields->invalid($field, 'must be a day like 2027-01-02.');
     }
 
     /**

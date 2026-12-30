@@ -46,18 +46,20 @@ class ReservationStepsTest extends TestCase
         $same = StepDecision::Same;
         $no = StepDecision::NotPossible;
         $table = [
-            //           confirmed, seated, freed, no_show, cancelled
-            'cancel' => [$apply, $no, $no, $no, $same],
-            'seat' => [$apply, $same, $same, $apply, $no],
-            'no-show' => [$apply, $apply, $no, $same, $no],
-            'free' => [$no, $apply, $same, $no, $no],
-            'move' => [$apply, $no, $no, $no, $no],
-            'change' => [$apply, $apply, $no, $no, $no],
-            'restore' => [$no, $no, $no, $no, $apply],
-            'resume' => [$no, $same, $apply, $no, $no],
+            // confirmed, seated, freed, no_show, cancelled, requested, expired, declined
+            'confirm' => [$same, $no, $no, $no, $no, $apply, $apply, $no],
+            'decline' => [$no, $no, $no, $no, $no, $apply, $apply, $same],
+            'cancel' => [$apply, $no, $no, $no, $same, $no, $no, $no],
+            'seat' => [$apply, $same, $same, $apply, $no, $no, $no, $no],
+            'no-show' => [$apply, $apply, $no, $same, $no, $no, $no, $no],
+            'free' => [$no, $apply, $same, $no, $no, $no, $no, $no],
+            'move' => [$apply, $no, $no, $no, $no, $apply, $no, $no],
+            'change' => [$apply, $apply, $no, $no, $no, $apply, $no, $no],
+            'restore' => [$no, $no, $no, $no, $apply, $no, $no, $no],
+            'resume' => [$no, $same, $apply, $no, $no, $no, $no, $no],
         ];
         foreach ($table as $step => $cells) {
-            foreach (['confirmed', 'seated', 'freed', 'no_show', 'cancelled'] as $index => $column) {
+            foreach (['confirmed', 'seated', 'freed', 'no_show', 'cancelled', 'requested', 'expired', 'declined'] as $index => $column) {
                 yield $step . ' when ' . $column => [$column, Step::from($step), $cells[$index]];
             }
         }
@@ -72,7 +74,9 @@ class ReservationStepsTest extends TestCase
             default => new StepRequest($step, self::PRESENT),
         };
 
-        self::assertSame($expected, $this->decide(self::reservation($column), $request));
+        // Before the visit begins, except where only guests who are late or missing make sense.
+        $now = \in_array($column, ['requested', 'expired', 'declined'], true) ? self::BEFORE : self::DURING;
+        self::assertSame($expected, $this->decide(self::reservation($column), $request, $now));
     }
 
     /**
@@ -126,16 +130,23 @@ class ReservationStepsTest extends TestCase
     public function testEveryStateAndStepOfTheStateMachineIsInTheTable(): void
     {
         $possible = [];
-        foreach ([ReservationStates::CONFIRMED, ReservationStates::SEATED, ReservationStates::NO_SHOW, ReservationStates::CANCELLED] as $state) {
+        foreach (array_keys(ReservationStates::NAMES) as $state) {
             foreach (Step::cases() as $step) {
-                if ($step->transition($state) !== null && $this->decide(self::reservation($state), new StepRequest($step, self::PRESENT)) === StepDecision::Apply) {
-                    $possible[] = $step->transition($state) . ' ' . $state;
+                foreach ([self::BEFORE, self::DURING] as $now) {
+                    if ($step->transition($state) !== null && $this->decide(self::reservation($state), new StepRequest($step, self::PRESENT), $now) === StepDecision::Apply) {
+                        $possible[] = $step->transition($state) . ' ' . $state;
+                    }
                 }
             }
+            if (ReservationSteps::guestCancels(self::reservation($state), new \DateTimeImmutable(self::BEFORE)) === StepDecision::Apply) {
+                $possible[] = 'cancel ' . $state;
+            }
         }
+        $possible = array_values(array_unique($possible));
         $transitions = array_map(static fn (array $transition): string => $transition[0] . ' ' . $transition[1], ReservationStates::TRANSITIONS);
 
-        self::assertEqualsCanonicalizing($transitions, $possible);
+        // Only the clock lets a request expire.
+        self::assertEqualsCanonicalizing($transitions, ['expire requested', ...$possible]);
     }
 
     public function testNoActionLeadsToAStateItStartsFrom(): void
@@ -199,6 +210,9 @@ class ReservationStepsTest extends TestCase
         yield 'restore' => [self::reservation('confirmed', Step::Restore), new StepRequest(Step::Restore, $seen)];
         yield 'restore at other tables' => [self::reservation('confirmed', Step::Restore, ['b']), new StepRequest(Step::Restore, $seen, null, ['b'])];
         yield 'resume' => [self::reservation('seated', Step::Resume), new StepRequest(Step::Resume, $seen)];
+        yield 'confirm' => [self::reservation('confirmed', Step::Confirm), new StepRequest(Step::Confirm, $seen)];
+        yield 'confirm at another table' => [self::reservation('confirmed', Step::Confirm, ['b']), new StepRequest(Step::Confirm, $seen, null, ['b'])];
+        yield 'decline' => [self::reservation('declined', Step::Decline), new StepRequest(Step::Decline, $seen)];
         yield 'move of seated guests' => [self::reservation('seated', Step::Move, ['b']), self::move(tables: ['b'], revision: $seen)];
     }
 
@@ -232,6 +246,12 @@ class ReservationStepsTest extends TestCase
         yield 'two people restore at different tables' => [self::reservation('confirmed', Step::Restore, ['b']), new StepRequest(Step::Restore, 4, null, ['c'])];
         yield 'resume, but freed again' => [self::reservation('freed', Step::Free), new StepRequest(Step::Resume, 3)];
         yield 'two people resume at different tables' => [self::reservation('seated', Step::Resume, ['b']), new StepRequest(Step::Resume, 4, null, ['c'])];
+        yield 'confirm, but the guest has cancelled' => [self::reservation('cancelled', Step::Cancel), new StepRequest(Step::Confirm, 4)];
+        yield 'decline, but the guest has cancelled' => [self::reservation('cancelled', Step::Cancel), new StepRequest(Step::Decline, 4)];
+        yield 'decline, but somebody has confirmed' => [self::reservation('confirmed', Step::Confirm), new StepRequest(Step::Decline, 4)];
+        yield 'confirm, but somebody has declined' => [self::reservation('declined', Step::Decline), new StepRequest(Step::Confirm, 4)];
+        yield 'confirm arrives after somebody has moved the request' => [self::reservation('requested', Step::Move), new StepRequest(Step::Confirm, 4)];
+        yield 'two people confirm at different tables' => [self::reservation('confirmed', Step::Confirm, ['b']), new StepRequest(Step::Confirm, 4, null, ['c'])];
         yield 'a revision from the future' => [self::reservation('confirmed'), new StepRequest(Step::Cancel, 6)];
     }
 
@@ -274,7 +294,39 @@ class ReservationStepsTest extends TestCase
         yield 'cancelled, after the planned end' => ['cancelled', self::AFTER, []];
         yield 'confirmed, after the planned end' => ['confirmed', self::AFTER, ['cancel', 'seat', 'no-show', 'move', 'change']];
         yield 'seated, after the planned end' => ['seated', self::AFTER, ['no-show', 'free', 'move', 'change']];
+        yield 'requested' => ['requested', self::BEFORE, ['confirm', 'decline', 'move', 'change']];
+        yield 'expired, before' => ['expired', self::BEFORE, ['confirm', 'decline']];
+        yield 'expired, from the start on' => ['expired', self::DURING, []];
+        yield 'declined' => ['declined', self::BEFORE, []];
         yield 'no-show, after the planned end' => ['no_show', self::AFTER, []];
+    }
+
+    /**
+     * @return iterable<string, array{string, StepDecision, StepDecision}>
+     */
+    public static function guestCancellations(): iterable
+    {
+        yield 'requested' => ['requested', StepDecision::Apply, StepDecision::NotPossible];
+        yield 'expired' => ['expired', StepDecision::Apply, StepDecision::NotPossible];
+        yield 'confirmed' => ['confirmed', StepDecision::Apply, StepDecision::NotPossible];
+        yield 'declined' => ['declined', StepDecision::Same, StepDecision::Same];
+        yield 'cancelled' => ['cancelled', StepDecision::Same, StepDecision::Same];
+        yield 'seated' => ['seated', StepDecision::NotPossible, StepDecision::NotPossible];
+        yield 'no_show' => ['no_show', StepDecision::NotPossible, StepDecision::NotPossible];
+    }
+
+    #[DataProvider('guestCancellations')]
+    public function testTheGuestCancelsUntilTheVisitBegins(string $state, StepDecision $before, StepDecision $during): void
+    {
+        self::assertSame($before, ReservationSteps::guestCancels(self::reservation($state), new \DateTimeImmutable(self::BEFORE)));
+        self::assertSame($during, ReservationSteps::guestCancels(self::reservation($state), new \DateTimeImmutable(self::DURING)));
+    }
+
+    public function testTheAnswerThatWasOnItsWayWhenTheTimeRanOutIsALateOne(): void
+    {
+        // The revision is the one the staff saw: expiring is no step.
+        self::assertSame(StepDecision::Apply, $this->decide(self::reservation('expired'), new StepRequest(Step::Confirm, self::PRESENT), self::BEFORE));
+        self::assertSame(StepDecision::NotPossible, $this->decide(self::reservation('expired'), new StepRequest(Step::Confirm, self::PRESENT), self::DURING));
     }
 
     public function testAVisitPastMidnightIsResumedUntilItsPlannedEnd(): void

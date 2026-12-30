@@ -1,0 +1,171 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ShopBite\Tests\Unit\Reservation;
+
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\UsesNamespace;
+use PHPUnit\Framework\TestCase;
+use ShopBite\Reservation\Guest\GuestTimes;
+use ShopBite\Reservation\ReservationSettings;
+
+/**
+ * The two tables in the doc comment of GuestTimes.
+ */
+#[CoversClass(GuestTimes::class)]
+#[UsesNamespace('ShopBite')]
+class GuestTimesTest extends TestCase
+{
+    /** Monday 11:40-14:00 and 17:00-22:00, Tuesday closed, Wednesday to Friday 18:00-02:00. */
+    private const array WEEK = [
+        [1, '11:40', '14:00'],
+        [1, '17:00', '22:00'],
+        [3, '18:00', '02:00'],
+        [4, '18:00', '02:00'],
+        [5, '18:00', '02:00'],
+    ];
+    /** A Monday. */
+    private const string NOW = '2026-11-16T10:00:00+01:00';
+
+    /**
+     * @return iterable<string, array{0: string, 1: string, 2?: list<string>}>
+     */
+    public static function starts(): iterable
+    {
+        yield '1: past' => ['2026-11-16T09:00:00+01:00', 'tooSoon'];
+        yield '1: a minute less than the notice' => ['2026-11-16T11:59:00+01:00', 'tooSoon'];
+        yield '1 comes before the holiday' => ['2026-11-16T11:45:00+01:00', 'tooSoon', ['2026-11-16']];
+        yield '7: exactly the notice' => ['2026-11-16T12:00:00+01:00', 'free'];
+        yield '2: the last day' => ['2026-11-30T18:00:00+01:00', 'free'];
+        yield '2: the day after it' => ['2026-12-02T18:00:00+01:00', 'tooFar'];
+        yield '2: past midnight belongs to the last day' => ['2026-11-28T00:30:00+01:00', 'free'];
+        yield '2: a closed day too far away' => ['2026-12-01T18:00:00+01:00', 'tooFar'];
+        yield '3: holiday' => ['2026-11-18T19:00:00+01:00', 'holiday', ['2026-11-18']];
+        yield '3: past midnight in the service of a holiday' => ['2026-11-19T00:30:00+01:00', 'holiday', ['2026-11-18']];
+        yield '7: past midnight into a holiday' => ['2026-11-19T00:30:00+01:00', 'free', ['2026-11-19']];
+        yield '4: closed day' => ['2026-11-17T18:00:00+01:00', 'closed'];
+        yield '4: between two openings' => ['2026-11-16T15:00:00+01:00', 'closed'];
+        yield '7: last arrival at noon' => ['2026-11-16T13:00:00+01:00', 'free'];
+        yield '5: after the last arrival at noon' => ['2026-11-16T13:15:00+01:00', 'closed'];
+        yield '7: last arrival past midnight' => ['2026-11-19T01:00:00+01:00', 'free'];
+        yield '5: after the last arrival past midnight' => ['2026-11-19T01:15:00+01:00', 'closed'];
+        yield '6: between two quarter hours' => ['2026-11-16T18:10:00+01:00', 'between'];
+        yield '7: an opening that is no quarter hour' => ['2026-11-23T11:40:00+01:00', 'free'];
+        yield '6: the opening of another day' => ['2026-11-18T18:40:00+01:00', 'between'];
+        yield '7: with the offset of another place' => ['2026-11-16T17:00:00Z', 'free'];
+    }
+
+    /**
+     * @param list<string> $holidays
+     */
+    #[DataProvider('starts')]
+    public function testDecisionTable(string $startsAt, string $expected, array $holidays = []): void
+    {
+        $times = self::times($holidays);
+        $start = new \DateTimeImmutable($startsAt);
+
+        self::assertSame($expected, $times->at($start)->value);
+        self::assertSame($expected === 'free', \in_array($start->getTimestamp(), array_map(static fn (\DateTimeImmutable $one): int => $one->getTimestamp(), $times->ofDay($times->dayOf($start))), true));
+    }
+
+    public function testTheListOfADayRunsPastMidnightUntilTheLastArrival(): void
+    {
+        $starts = array_map(static fn (\DateTimeImmutable $start): string => $start->format('d. H:i'), self::times()->ofDay(self::day('2026-11-18')));
+
+        self::assertCount(29, $starts);
+        self::assertSame(['18. 18:00', '18. 18:15', '19. 01:00'], [$starts[0], $starts[1], $starts[28]]);
+        self::assertSame([], self::times()->ofDay(self::day('2026-11-17')));
+        self::assertSame([], self::times()->ofDay(self::day('2026-12-02')));
+        self::assertSame([], self::times()->ofDay(self::day('1999-01-01')));
+    }
+
+    public function testClockChanges(): void
+    {
+        $hours = [[6, '18:00', '03:30']];
+        $back = self::times(now: '2026-10-24T10:00:00+02:00', hours: $hours)->ofDay(self::day('2026-10-24'));
+        $forward = self::times(now: '2027-03-27T10:00:00+01:00', hours: $hours)->ofDay(self::day('2027-03-27'));
+
+        // 10.5 and 8.5 real hours, less the hour of the last arrival.
+        self::assertCount(4 * 9 + 2 + 1, $back);
+        self::assertCount(4 * 7 + 2 + 1, $forward);
+        self::assertSame(['2026-10-25T02:30:00+01:00', '2027-03-28T01:30:00+01:00'], [$back[38]->format(\DATE_ATOM), $forward[30]->format(\DATE_ATOM)]);
+    }
+
+    public function testTheNextOpenDaysLeaveOutHolidays(): void
+    {
+        $days = [];
+        foreach (self::times(['2026-11-19'])->daysAfter(self::day('2026-11-16')) as $day => $starts) {
+            $days[] = $day->format('Y-m-d') . ' ' . \count($starts);
+        }
+
+        self::assertSame(['2026-11-18 29', '2026-11-20 29', '2026-11-23 24', '2026-11-25 29', '2026-11-26 29', '2026-11-27 29', '2026-11-30 24'], $days);
+    }
+
+    #[DataProvider('wishes')]
+    public function testAWishPastMidnightIsInTheNightOfItsDay(string $day, string $time, string $expected): void
+    {
+        self::assertSame($expected, self::times()->moment(self::day($day), $time)->format(\DATE_ATOM));
+    }
+
+    /**
+     * @return iterable<string, array{string, string, string}>
+     */
+    public static function wishes(): iterable
+    {
+        yield 'in the evening' => ['2026-11-18', '19:00', '2026-11-18T19:00:00+01:00'];
+        yield 'past midnight' => ['2026-11-18', '00:30', '2026-11-19T00:30:00+01:00'];
+        yield 'at closing' => ['2026-11-18', '02:00', '2026-11-18T02:00:00+01:00'];
+        yield 'closed day' => ['2026-11-17', '00:30', '2026-11-17T00:30:00+01:00'];
+    }
+
+    /**
+     * @return iterable<string, array{string, string, string, list<string>}> now, start, end of the hold time, holidays
+     */
+    public static function holds(): iterable
+    {
+        yield 'while it is open' => ['2026-11-16T17:30:00+01:00', '2026-11-20T19:00:00+01:00', '2026-11-16T19:30:00+01:00', []];
+        yield 'while it is closed' => ['2026-11-17T03:00:00+01:00', '2026-11-20T19:00:00+01:00', '2026-11-18T20:00:00+01:00', []];
+        yield 'on a holiday' => ['2026-11-18T19:00:00+01:00', '2026-11-20T19:00:00+01:00', '2026-11-19T20:00:00+01:00', ['2026-11-18']];
+        yield 'shortly before closing' => ['2026-11-16T21:30:00+01:00', '2026-11-20T19:00:00+01:00', '2026-11-18T19:30:00+01:00', []];
+        yield 'between two openings' => ['2026-11-16T13:00:00+01:00', '2026-11-20T19:00:00+01:00', '2026-11-16T18:00:00+01:00', []];
+        yield 'past midnight in the service of yesterday' => ['2026-11-19T00:30:00+01:00', '2026-11-20T19:00:00+01:00', '2026-11-19T18:30:00+01:00', []];
+        yield 'the visit is near' => ['2026-11-16T17:00:00+01:00', '2026-11-16T19:00:00+01:00', '2026-11-16T18:30:00+01:00', []];
+        yield 'the visit is at the next opening' => ['2026-11-17T12:00:00+01:00', '2026-11-18T18:00:00+01:00', '2026-11-18T17:30:00+01:00', []];
+        yield 'over the clock change' => ['2027-03-28T01:30:00+01:00', '2027-04-02T19:00:00+02:00', '2027-03-29T13:10:00+02:00', []];
+    }
+
+    /**
+     * @param list<string> $holidays
+     */
+    #[DataProvider('holds')]
+    public function testHoldTimeCountsOnlyOpeningTime(string $now, string $startsAt, string $expected, array $holidays): void
+    {
+        // Over the clock change: open until 02:00 of the night, which is there half an hour later.
+        $hours = str_starts_with($now, '2027') ? [...self::WEEK, [6, '18:00', '02:00']] : self::WEEK;
+
+        self::assertSame($expected, self::times($holidays, $now, $hours)->holdUntil(new \DateTimeImmutable($startsAt))->format(\DATE_ATOM));
+    }
+
+    public function testHoursThatOverlapCountOnce(): void
+    {
+        $times = self::times(now: '2026-11-16T17:00:00+01:00', hours: [[1, '18:00', '20:00'], [1, '17:00', '19:00'], [3, '18:00', '22:00']]);
+
+        self::assertSame('2026-11-16T19:00:00+01:00', $times->holdUntil(new \DateTimeImmutable('2026-11-20T19:00:00+01:00'))->format(\DATE_ATOM));
+    }
+
+    /**
+     * @param list<string>                     $holidays
+     * @param list<array{int, string, string}> $hours
+     */
+    private static function times(array $holidays = [], string $now = self::NOW, array $hours = self::WEEK): GuestTimes
+    {
+        return new GuestTimes(VisitTimeTest::hours($hours, $holidays), new \DateTimeZone('Europe/Berlin'), new ReservationSettings(ReservationSettings::ONLINE, online: ['daysAhead' => 14]), new \DateTimeImmutable($now));
+    }
+
+    private static function day(string $day): \DateTimeImmutable
+    {
+        return new \DateTimeImmutable($day, new \DateTimeZone('Europe/Berlin'));
+    }
+}

@@ -138,7 +138,24 @@ class VisitTimeTest extends TestCase
     {
         $berlin = new \DateTimeZone('Europe/Berlin');
         $start = new \DateTimeImmutable($startsAt);
-        $openingHours = new OpeningHours(
+        $openingHours = self::hours($hours, $holidays);
+
+        try {
+            return VisitTime::dayOf($openingHours, $berlin, $start, $start->setTimestamp($start->getTimestamp() + 7200), new \DateTimeImmutable($now));
+        } catch (ReservationRefused $refused) {
+            return $refused->errorCode;
+        }
+    }
+
+    /**
+     * Opening hours in Berlin.
+     *
+     * @param list<array{int, string, string}> $hours
+     * @param list<string>                     $holidays days
+     */
+    public static function hours(array $hours, array $holidays = []): OpeningHours
+    {
+        return new OpeningHours(
             new BusinessHourCollection(array_map(static function (array $row): BusinessHourEntity {
                 $hour = new BusinessHourEntity();
                 $hour->setId(bin2hex(random_bytes(16)));
@@ -156,13 +173,7 @@ class VisitTimeTest extends TestCase
 
                 return $holiday;
             }, $holidays)),
-            $berlin,
+            new \DateTimeZone('Europe/Berlin'),
         );
-
-        try {
-            return VisitTime::dayOf($openingHours, $berlin, $start, $start->setTimestamp($start->getTimestamp() + 7200), new \DateTimeImmutable($now));
-        } catch (ReservationRefused $refused) {
-            return $refused->errorCode;
-        }
     }
 }

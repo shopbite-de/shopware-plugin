@@ -19,10 +19,40 @@ namespace ShopBite\Reservation;
  * | restore | 409                          | 409             | 409           | 409                        | confirmed, if tables are free; after the planned end over |
  * | resume  | 409                          | same, at other tables 409 | seated and not freed, if tables are free; after the day of the visit over | 409 | 409 |
  *
+ * What a guest has asked for online is in one of three more states until the staff confirms it. Every
+ * step that is missing here is 409 for all three ("confirm first"), and "confirm" and "decline" are
+ * 409 for the states above, except that "confirm" of what is confirmed is the same:
+ *
+ * | step    | requested (its hold time runs) | expired (nobody answered in time)                | declined |
+ * | ------- | ------------------------------ | ------------------------------------------------ | -------- |
+ * | confirm | confirmed; the tables are held already, others have to be free | the late answer: confirmed, if tables are free; from the start of the visit on 409 | 409 |
+ * | decline | declined                       | declined; from the start of the visit on 409     | same     |
+ * | move    | time and tables, stays requested | 409                                            | 409      |
+ * | change  | people, name, phone, note, time and tables, stays requested | 409                 | 409      |
+ *
+ * What happens without the staff. Only the lock orders it, the guest names no revision:
+ *
+ * | event                              | requested | expired | confirmed | declined, cancelled | seated, no_show |
+ * | ---------------------------------- | --------- | ------- | --------- | ------------------- | --------------- |
+ * | the guest cancels (guestCancels()) | cancelled | cancelled | cancelled | same              | 409             |
+ * | the same from the start of the visit on | 409  | 409     | 409       | same                | 409             |
+ * | the hold time ends                 | expired   | same    | nothing   | nothing             | nothing         |
+ * | the guest's request comes again    | the stored one as it is now, in every state                         |||||
+ * | the setting is no longer `online`  | nothing: the staff can still answer, the guest routes say it is off |||||
+ *
+ * - The end of the hold time is stored with the request and compared on every read. So `requested`
+ *   here always means that it still runs, and nothing waits for the scheduled task, which only
+ *   writes the state `expired` down. That is no step of a person: it leaves the revision as it is,
+ *   and an answer that was on its way when the time ran out is a late answer, not a 409 changed.
+ * - Two people answer at once, or one answers while the guest cancels: the lock orders them. A
+ *   cancelled request stays cancelled, because the answer of the staff then meets row 2 below.
+ * - A cancelled request can be restored like every other reservation. It is confirmed then: nobody
+ *   but the staff can do that.
+ *
  * Restore and resume take back a tap on "cancel" and "free". The day of the visit lasts to midnight,
  * or to the planned end when that is later. After the planned end nobody needs the table of a
  * cancelled visit any more, but guests whose table was freed by mistake may still sit there. Both
- * need as many seats as people at the tables that are left, unless the staff names the tables: a
+ * (and the late answer to a request) need as many seats as people at the tables that are left, unless the staff names the tables: a
  * deleted table is gone from the reservation without a trace. A resume also needs tables where
  * nobody else stays past the planned end. "Seat" after a no-show asks for neither, so guests who
  * were squeezed in sit down with one tap.
@@ -30,7 +60,7 @@ namespace ShopBite\Reservation;
  * The planned end refuses nothing else: guests who stay longer can still be moved, seated (the tap
  * was forgotten) or freed.
  *
- * An entry of the staff starts as confirmed. The clock changes no state: a confirmed reservation
+ * An entry of the staff starts as confirmed. The clock changes no state but `requested`: a confirmed reservation
  * whose time is over simply ends, and nobody becomes a no-show by itself. Holidays and opening
  * hours entered later change nothing either, the reservations stay in the list of their day.
  *
@@ -55,10 +85,8 @@ namespace ShopBite\Reservation;
  * - Its table switched off meanwhile: it keeps it. Deleted meanwhile, or given to others: 409 with
  *   the free tables, and nothing is written.
  *
- * What takes a table (a move, a change, a seat, a restore, a resume) is checked after this, in the same transaction
+ * What takes a table (a late answer, a move, a change, a seat, a restore, a resume) is checked after this, in the same transaction
  * (ReservationBook, TableUse). possible() names no step that is refused for state or time here.
- *
- * Guests who ask online add the state `requested`, which blocks its tables until `holdUntil`.
  */
 final readonly class ReservationSteps
 {
@@ -71,6 +99,18 @@ final readonly class ReservationSteps
             self::isAlreadySo($reservation, $request) => StepDecision::Same,
             $request->revision !== $reservation->revision => StepDecision::Changed,
             default => self::byState($reservation, $request, $now),
+        };
+    }
+
+    /**
+     * The guest cancels, with the code of the reservation.
+     */
+    public static function guestCancels(Reservation $reservation, \DateTimeImmutable $now): StepDecision
+    {
+        return match ($reservation->state) {
+            ReservationStates::CANCELLED, ReservationStates::DECLINED => StepDecision::Same,
+            ReservationStates::REQUESTED, ReservationStates::EXPIRED, ReservationStates::CONFIRMED => $now < $reservation->startsAt ? StepDecision::Apply : StepDecision::NotPossible,
+            default => StepDecision::NotPossible,
         };
     }
 
@@ -101,6 +141,8 @@ final readonly class ReservationSteps
     private static function isAlreadySo(Reservation $reservation, StepRequest $request): bool
     {
         return match ($request->step) {
+            Step::Confirm => $reservation->state === ReservationStates::CONFIRMED && self::isAt($reservation, $request->tableIds),
+            Step::Decline => $reservation->state === ReservationStates::DECLINED,
             Step::Cancel => $reservation->state === ReservationStates::CANCELLED,
             Step::Seat => $reservation->state === ReservationStates::SEATED && self::isAt($reservation, $request->tableIds),
             Step::NoShow => $reservation->state === ReservationStates::NO_SHOW
@@ -129,10 +171,16 @@ final readonly class ReservationSteps
         $freed = $reservation->freedAt !== null;
 
         return match ([$request->step, $reservation->state]) {
+            [Step::Confirm, ReservationStates::REQUESTED],
+            [Step::Decline, ReservationStates::REQUESTED],
+            [Step::Move, ReservationStates::REQUESTED],
+            [Step::Change, ReservationStates::REQUESTED],
             [Step::Cancel, ReservationStates::CONFIRMED],
             [Step::Seat, ReservationStates::CONFIRMED],
             [Step::Move, ReservationStates::CONFIRMED],
             [Step::Change, ReservationStates::CONFIRMED] => StepDecision::Apply,
+            [Step::Confirm, ReservationStates::EXPIRED],
+            [Step::Decline, ReservationStates::EXPIRED] => $now < $reservation->startsAt ? StepDecision::Apply : StepDecision::NotPossible,
             [Step::Seat, ReservationStates::NO_SHOW] => $reservation->endsAt <= $now ? StepDecision::Over : StepDecision::Apply,
             [Step::NoShow, ReservationStates::CONFIRMED] => $now < $reservation->startsAt ? StepDecision::NotStarted : StepDecision::Apply,
             [Step::NoShow, ReservationStates::SEATED],

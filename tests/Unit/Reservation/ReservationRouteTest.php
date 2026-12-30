@@ -18,6 +18,7 @@ use ShopBite\BusinessHour\OpeningHours;
 use ShopBite\Holiday\HolidayCollection;
 use ShopBite\Holiday\HolidayEntity;
 use ShopBite\Reservation\Api\ReservationRoute;
+use ShopBite\Reservation\BookWork;
 use ShopBite\Reservation\DeferredEvents;
 use ShopBite\Reservation\ReservationBook;
 use ShopBite\Reservation\ReservationStates;
@@ -76,6 +77,7 @@ class ReservationRouteTest extends TestCase
     private string $now = self::NOW;
     private ?string $freedAt = null;
     private ?string $attempt = null;
+    private ?string $holdUntil = null;
     private HolidayCollection $holidays;
     private string $durations = '[{"upToPeople":null,"minutes":120}]';
 
@@ -106,8 +108,9 @@ class ReservationRouteTest extends TestCase
     private function openTheBook(): void
     {
         $calendar = new RestaurantCalendar($this->connection, $this->nothing($this->hours), $this->nothing($this->holidays));
+        $store = new ReservationStore($this->connection);
         $this->route = new ReservationRoute(
-            new ReservationBook(new ReservationStore($this->connection), $calendar, $this->stateMachine, $this->events, new MockClock($this->now)),
+            new ReservationBook($store, $calendar, new BookWork($store, $this->stateMachine, $this->events), new MockClock($this->now)),
             new BranchBinding($this->connection),
         );
     }
@@ -128,6 +131,7 @@ class ReservationRouteTest extends TestCase
             'GET /tables' => ['shopbite_reservation_desk:read'],
             'PUT /tables' => ['shopbite_reservation_setup:update'],
             'GET ' => ['shopbite_reservation_desk:read'],
+            'GET /requests' => ['shopbite_reservation_desk:read'],
             'GET /free-tables' => ['shopbite_reservation_desk:read'],
             'GET /free-times' => ['shopbite_reservation_desk:read'],
             'POST ' => ['shopbite_reservation_desk:update'],
@@ -153,6 +157,7 @@ class ReservationRouteTest extends TestCase
         yield 'tables' => ['tables'];
         yield 'replace tables' => ['replaceTables'];
         yield 'days' => ['days'];
+        yield 'requests' => ['requests'];
         yield 'free tables' => ['freeTables'];
         yield 'free times' => ['freeTimes'];
         yield 'enter' => ['enter'];
@@ -301,6 +306,7 @@ class ReservationRouteTest extends TestCase
     public static function reads(): iterable
     {
         yield 'days' => ['days'];
+        yield 'requests' => ['requests'];
         yield 'free tables' => ['freeTables'];
         yield 'free times' => ['freeTimes'];
         yield 'step' => ['cancel'];
@@ -1098,7 +1104,7 @@ class ReservationRouteTest extends TestCase
 
     public function testTheSettingsNameWhatIsNewOnlyWhileTheBookIsOn(): void
     {
-        self::assertSame(['freeTimes', 'walkIn', 'restore', 'resume'], self::json($this->call('settings'))['features'] ?? null);
+        self::assertSame(['freeTimes', 'walkIn', 'restore', 'resume', 'requests'], self::json($this->call('settings'))['features'] ?? null);
         $this->mode = 'off';
         self::assertSame(['reservations', 'durations', 'deleteAfterDays', 'deletion'], array_keys(self::json($this->call('settings'))));
     }
@@ -1109,6 +1115,71 @@ class ReservationRouteTest extends TestCase
     private function walkIn(array $body = []): JsonResponse
     {
         return $this->route->walkIn(self::CHANNEL, self::body(['attemptId' => 'attempt-2', 'people' => 2, ...$body]), $this->context);
+    }
+
+    public function testARequestIsConfirmedAtTheTableItHolds(): void
+    {
+        $this->asked('2027-01-02 20:30:00.000');
+
+        self::assertSame(200, $this->call('step', 'confirm')->getStatusCode());
+        // It cannot have lost it, so nobody asks.
+        self::assertNull($this->connection->position('AS table_id'));
+        self::assertNull($this->lastUpdate()['hold_until']);
+    }
+
+    public function testALateAnswerTakesTheTableOnlyWhenItIsFree(): void
+    {
+        $this->asked('2027-01-02 17:00:00.000');
+        self::assertSame(200, $this->call('step', 'confirm')->getStatusCode());
+
+        $this->uses = [self::use(self::TABLE_1, 'confirmed', '2027-01-02 21:00:00.000', '2027-01-02 23:00:00.000')];
+        self::assertSame([409, 'SHOPBITE__RESERVATION_TABLE_TAKEN'], self::seen($this->call('step', 'confirm')));
+        self::assertSame(200, $this->route->step(self::CHANNEL, self::ID, 'confirm', self::body(['revision' => 3, 'tableIds' => [self::TABLE_2]]), $this->context)->getStatusCode());
+    }
+
+    public function testADeclinedRequestIsDeletedLikeACancelledOne(): void
+    {
+        $this->asked('2027-01-02 20:30:00.000');
+
+        self::assertSame(200, $this->call('step', 'decline')->getStatusCode());
+        self::assertSame([null, '2027-01-02 18:00:00.000'], [$this->lastUpdate()['hold_until'], $this->lastUpdate()['cancelled_at']]);
+    }
+
+    public function testAMoveNeverHoldsTheTableUntilTheVisit(): void
+    {
+        $this->openOnSaturday();
+        $this->asked('2027-01-02 20:30:00.000');
+        $move = fn (string $startsAt): int => $this->route->step(self::CHANNEL, self::ID, 'move', self::body(['revision' => 3, 'startsAt' => $startsAt]), $this->context)->getStatusCode();
+
+        self::assertSame(200, $move('2027-01-02T20:00:00Z'));
+        self::assertSame('2027-01-02 19:30:00.000', $this->lastUpdate()['hold_until']);
+        self::assertSame(200, $move('2027-01-02T22:00:00Z'));
+        self::assertArrayNotHasKey('hold_until', $this->lastUpdate(), 'later: the guest was told the time');
+    }
+
+    public function testOnlyWhatWasAskedForOnlineSaysSo(): void
+    {
+        self::assertArrayNotHasKey('request', self::json($this->call('days'))['reservations'][0]);
+        $this->asked('2027-01-02 20:30:00.000');
+        self::assertSame(['holdUntil' => '2027-01-02T21:30:00+01:00', 'cancelledBy' => null], self::json($this->call('days'))['reservations'][0]['request']);
+    }
+
+    /**
+     * A request of a guest for 21:00 to 23:00 UTC.
+     */
+    private function asked(string $holdUntil): void
+    {
+        [$this->state, $this->holdUntil, $this->startsAt, $this->endsAt] = [ReservationStates::REQUESTED, $holdUntil, '2027-01-02 21:00:00.000', '2027-01-02 23:00:00.000'];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function lastUpdate(): array
+    {
+        $updates = array_filter($this->connection->statements, static fn (string $sql): bool => str_starts_with($sql, 'UPDATE shopbite_reservation SET'));
+
+        return $this->connection->parameters[array_key_last($updates) ?? self::fail('No update.')];
     }
 
     public function testFreeTablesForAStepNeedTheReservation(): void
@@ -1162,6 +1233,7 @@ class ReservationRouteTest extends TestCase
             'tables' => $this->route->tables(self::CHANNEL, $this->context),
             'replaceTables' => $this->route->replaceTables(self::CHANNEL, self::body(['revision' => 1, 'rooms' => [['id' => self::ID, 'name' => 'Room', 'active' => true, 'tables' => []]]]), $this->context),
             'days' => $this->route->days(self::CHANNEL, new Request(['day' => '2027-01-02']), $this->context),
+            'requests' => $this->route->requests(self::CHANNEL, $this->context),
             'freeTables' => $this->route->freeTables(self::CHANNEL, new Request(['reservationId' => self::ID]), $this->context),
             'enter' => $this->route->enter(self::CHANNEL, self::body(['attemptId' => 'attempt-1', 'people' => 2, 'startsAt' => '2027-01-02T20:00:00Z', 'name' => 'Anna Muster']), $this->context),
             'freeTimes' => $this->route->freeTimes(self::CHANNEL, new Request(['day' => '2027-01-02', 'reservationId' => self::ID]), $this->context),
@@ -1191,9 +1263,15 @@ class ReservationRouteTest extends TestCase
                 'tables_revision' => '1',
                 'last_deletion_at' => null,
                 'created_at' => '2027-01-01 00:00:00.000',
+                'minimum_notice_minutes' => '120',
+                'days_ahead' => '60',
+                'last_arrival_minutes' => '60',
+                'largest_online_group' => '9',
+                'hold_minutes' => '120',
             ],
             str_contains($sql, 'attempt_id = :attempt') => $this->attempt,
             str_contains($sql, 'AS table_id') => $this->uses,
+            str_contains($sql, 'r.hold_until IS NOT NULL') => [hex2bin(self::ID)],
             str_contains($sql, 'SELECT r.*') => [[
                 'id' => hex2bin(self::ID),
                 'revision' => '3',
@@ -1207,6 +1285,9 @@ class ReservationRouteTest extends TestCase
                 'name' => 'Anna Muster',
                 'phone' => '0456',
                 'note' => 'Window',
+                'is_online' => $this->holdUntil === null ? '0' : '1',
+                'hold_until' => $this->holdUntil,
+                'cancelled_by' => null,
                 'created_at' => '2027-01-01 00:00:00.000',
             ]],
             str_contains($sql, 'SELECT a.reservation_id') => array_map(static fn (string $id): array => ['reservation_id' => hex2bin(self::ID), ...$table($id)], $this->ownTables),

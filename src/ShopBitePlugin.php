@@ -22,9 +22,22 @@ use Shopware\Core\Framework\Plugin\Context\DeactivateContext;
 use Shopware\Core\Framework\Plugin\Context\InstallContext;
 use Shopware\Core\Framework\Plugin\Context\UninstallContext;
 use Shopware\Core\Framework\Plugin\Context\UpdateContext;
+use Symfony\Component\DependencyInjection\ContainerBuilder;
 
 final class ShopBitePlugin extends Plugin
 {
+    /**
+     * With the rate limits of Resources/config/packages, before the configuration of the shop, which
+     * can change them.
+     */
+    #[Override]
+    public function build(ContainerBuilder $container): void
+    {
+        parent::build($container);
+
+        $this->buildDefaultConfig($container);
+    }
+
     #[Override]
     public function install(InstallContext $installContext): void
     {
