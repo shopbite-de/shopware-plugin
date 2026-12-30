@@ -78,6 +78,9 @@ class ReservationRouteTest extends TestCase
     private ?string $freedAt = null;
     private ?string $attempt = null;
     private ?string $holdUntil = null;
+    /** @var array<string, string> the numbers of the unanswered requests by id */
+    private array $phones = [];
+    private int $unanswered = 1;
     private HolidayCollection $holidays;
     private string $durations = '[{"upToPeople":null,"minutes":120}]';
 
@@ -1174,7 +1177,42 @@ class ReservationRouteTest extends TestCase
     {
         self::assertArrayNotHasKey('request', self::json($this->call('days'))['reservations'][0]);
         $this->asked('2027-01-02 20:30:00.000');
-        self::assertSame(['holdUntil' => '2027-01-02T21:30:00+01:00', 'cancelledBy' => null], self::json($this->call('days'))['reservations'][0]['request']);
+        self::assertSame(['holdUntil' => '2027-01-02T21:30:00+01:00', 'cancelledBy' => null, 'sameNumber' => 0], self::json($this->call('days'))['reservations'][0]['request']);
+    }
+
+    public function testTheStaffSeesHowManyOtherRequestsHaveTheNumber(): void
+    {
+        $this->asked('2027-01-02 20:30:00.000');
+        $this->phones = [self::ID => '0456', 'c2' => '+49 456', 'c3' => '0049 (0)456', 'c4' => '456', 'c5' => '0457'];
+        $request = fn (): array => self::json($this->call('days'))['reservations'][0]['request'];
+
+        self::assertSame(2, $request()['sameNumber']);
+        $this->holdUntil = '2027-01-02 17:00:00.000';
+        self::assertSame(2, $request()['sameNumber'], 'expired');
+        $this->state = ReservationStates::CONFIRMED;
+        self::assertSame(['holdUntil' => null, 'cancelledBy' => null, 'sameNumber' => null], $request(), 'confirmed past the plugin, its hold time is still stored');
+    }
+
+    public function testAMoveToATimeThatHasBegunEndsTheHoldTime(): void
+    {
+        $this->openOnSaturday();
+        $this->asked('2027-01-02 20:30:00.000');
+        $move = fn (string $startsAt): int => $this->route->step(self::CHANNEL, self::ID, 'move', self::body(['revision' => 3, 'startsAt' => $startsAt]), $this->context)->getStatusCode();
+
+        // Now is 18:00.
+        foreach (['18:15', '18:00', '17:30'] as $time) {
+            self::assertSame(200, $move('2027-01-02T' . $time . ':00Z'));
+            self::assertSame('2027-01-02 ' . $time . ':00.000', $this->lastUpdate()['hold_until']);
+        }
+    }
+
+    public function testRequestsSayWhenTheListWasCut(): void
+    {
+        self::assertFalse(self::json($this->call('requests'))['truncated']);
+        $this->unanswered = 101;
+        self::assertTrue(self::json($this->call('requests'))['truncated']);
+        $query = $this->connection->statements[(int) $this->connection->position('ORDER BY (s.technical_name = :requested')];
+        self::assertStringContainsString('LIMIT 101', $query);
     }
 
     /**
@@ -1284,7 +1322,8 @@ class ReservationRouteTest extends TestCase
             ],
             str_contains($sql, 'attempt_id = :attempt') => $this->attempt,
             str_contains($sql, 'AS table_id') => $this->uses,
-            str_contains($sql, 'r.hold_until IS NOT NULL') => [hex2bin(self::ID)],
+            str_contains($sql, 'r.phone') => $this->phones,
+            str_contains($sql, 'ORDER BY (s.technical_name') => array_fill(0, $this->unanswered, hex2bin(self::ID)),
             str_contains($sql, 'SELECT r.*') => [[
                 'id' => hex2bin(self::ID),
                 'revision' => '3',

@@ -105,7 +105,7 @@ class ReservationStoreTest extends TestCase
             $connection = new FakeConnection(static fn (): null => null);
             $read(new ReservationStore($connection));
 
-            self::assertStringContainsString('AND LEAST(r.ends_at, COALESCE(r.cancelled_at, r.hold_until, r.ends_at)) >= :keptSince', $connection->statements[0]);
+            self::assertStringContainsString("AND LEAST(r.ends_at, COALESCE(r.cancelled_at, CASE WHEN s.technical_name IN ('requested', 'expired') THEN r.hold_until END, r.ends_at)) >= :keptSince", $connection->statements[0]);
             self::assertSame('2027-01-02 11:00:00.000', $connection->parameters[0]['keptSince']);
         }
     }
@@ -147,7 +147,7 @@ class ReservationStoreTest extends TestCase
         $deleted = new ReservationStore($connection)->deleteEndedBefore(self::CHANNEL, new \DateTimeImmutable('2027-01-02T12:00:00Z'), 200);
 
         self::assertSame(2, $deleted);
-        self::assertStringContainsString('LEAST(r.ends_at, COALESCE(r.cancelled_at, r.hold_until, r.ends_at)) < :keptSince LIMIT 200', $connection->statements[0]);
+        self::assertStringContainsString("LEAST(r.ends_at, COALESCE(r.cancelled_at, CASE WHEN s.technical_name IN ('requested', 'expired') THEN r.hold_until END, r.ends_at)) < :keptSince LIMIT 200", $connection->statements[0]);
         self::assertSame([
             'DELETE FROM state_machine_history WHERE referenced_id IN (:ids) AND entity_name = :entity',
             'DELETE FROM shopbite_reservation WHERE id IN (:ids)',

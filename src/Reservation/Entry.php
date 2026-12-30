@@ -59,7 +59,7 @@ final readonly class Entry
             hash('sha256', 'guest ' . $attemptId),
             $fields->int('people', 1, ReservationSettings::MAX_PEOPLE),
             $fields->moment('startsAt'),
-            $fields->text('name', self::MAX_NAME),
+            $fields->visibleText('name', self::MAX_NAME),
             $phone,
             $fields->optionalText('note', self::MAX_NOTE),
             null,
@@ -68,12 +68,19 @@ final readonly class Entry
     }
 
     /**
-     * Whether two telephone numbers are the same one, written with or without the country code: their
-     * last digits are.
+     * One writing for a telephone number, to compare it: digits with the country code. A number that
+     * starts with one zero is a German one.
      */
-    public static function isSamePhone(string $one, string $other): bool
+    public static function normalPhone(string $phone): string
     {
-        return substr(self::digits($one), -self::MIN_PHONE_DIGITS) === substr(self::digits($other), -self::MIN_PHONE_DIGITS);
+        $isInternational = preg_match('/^\s*(\+|00)/', $phone) === 1;
+        $digits = self::digits($isInternational ? str_replace('(0)', '', $phone) : $phone);
+
+        return match (true) {
+            str_starts_with($digits, '00') => substr($digits, 2),
+            !$isInternational && str_starts_with($digits, '0') => '49' . substr($digits, 1),
+            default => $digits,
+        };
     }
 
     private static function digits(string $phone): string

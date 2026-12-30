@@ -52,7 +52,8 @@ class GuestReservationRouteTest extends TestCase
     private array $reservation = [];
     private bool $isStored = false;
     private bool $isBookFromTheLockOn = false;
-    /** @var list<string> the numbers of the unanswered requests */
+    private int $openRequests = 0;
+    /** @var array<string, string> the numbers of the unanswered requests by id */
     private array $phones = [];
     /** @var list<array<string, ?string>> */
     private array $uses = [];
@@ -261,18 +262,32 @@ class GuestReservationRouteTest extends TestCase
         self::assertSame(['day' => '2027-01-02', 'startsAt' => '2027-01-02T20:00:00+01:00', 'endsAt' => '2027-01-02T22:00:00+01:00', 'room' => ['id' => self::ROOM, 'name' => 'R'], 'table' => ['name' => 'T1']], $meta['options'][0]);
     }
 
-    public function testAFullDeskAndAFullTelephoneNumberLookTheSame(): void
+    public function testAFullDesk(): void
     {
-        $this->phones = array_fill(0, 20, '');
+        $this->openRequests = 20;
         $full = $this->call('request');
-        self::assertSame(['shopbite_reservation_ask'], $this->limits);
-        $this->phones = ['+49 30 1234567', '030/1234567'];
-        $ofThisNumber = $this->call('request');
 
         self::assertSame([409, 'SHOPBITE__RESERVATION_NOT_AVAILABLE'], self::seen($full));
         self::assertSame('tooManyRequests', self::meta($full)['reason']);
-        self::assertSame($full->getContent(), $ofThisNumber->getContent());
+        self::assertSame(['shopbite_reservation_ask'], $this->limits);
         self::assertSame([], $this->writes());
+    }
+
+    public function testNoAnswerToAGuestDependsOnTheTelephoneNumber(): void
+    {
+        $answers = [];
+        foreach ([[], ['0190000000007000800000000000c002' => '+49 30 1234567', '0190000000007000800000000000c003' => '030/1234567']] as $this->phones) {
+            foreach (['request', 'status', 'options'] as $route) {
+                $response = $this->call($route);
+                // The id behind the code is random.
+                $answers[$route][] = [$response->getStatusCode(), array_diff_key(self::json($response), ['code' => true])];
+            }
+        }
+
+        foreach ($answers as $route => [$without, $with]) {
+            self::assertSame($without, $with, $route);
+        }
+        self::assertSame(201, $answers['request'][0][0]);
     }
 
     public function testTooManyRequestsOfOneClient(): void
@@ -379,6 +394,18 @@ class GuestReservationRouteTest extends TestCase
         self::assertSame(['guest', null, '2027-01-02 11:00:00.000'], [$update['cancelled_by'], $update['hold_until'], $update['cancelled_at']]);
     }
 
+    /**
+     * The staff waits for the same lock.
+     */
+    public function testNoLockWhenThereIsNothingToCancel(): void
+    {
+        foreach ([['state' => 'cancelled'], ['state' => 'declined'], ['state' => 'seated'], ['id' => null]] as $this->reservation) {
+            $this->call('cancel');
+        }
+
+        self::assertNull($this->connection->position('BEGIN'));
+    }
+
     public function testNoCancellationOnceTheVisitHasBegun(): void
     {
         $this->reservation = ['state' => 'confirmed', 'starts_at' => '2027-01-02 11:00:00.000', 'ends_at' => '2027-01-02 13:00:00.000'];
@@ -437,7 +464,8 @@ class GuestReservationRouteTest extends TestCase
                 'hold_minutes' => '120',
             ],
             str_contains($sql, 'attempt_id = :attempt') => $this->isStored ? self::ID : null,
-            str_contains($sql, 'SELECT r.phone') => $this->phones,
+            str_contains($sql, 'SELECT COUNT(*)') => $this->openRequests,
+            str_contains($sql, 'r.phone') => $this->phones,
             str_contains($sql, 'AS table_id') => $this->uses,
             str_contains($sql, 'SELECT r.*') => \array_key_exists('id', $this->reservation) ? [] : [[
                 'id' => hex2bin(self::ID),

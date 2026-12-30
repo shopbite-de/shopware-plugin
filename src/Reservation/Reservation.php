@@ -43,6 +43,8 @@ final readonly class Reservation
         /** Set exactly while it is requested or expired: until when its tables are held. */
         public ?\DateTimeImmutable $holdUntil = null,
         public ?string $cancelledBy = null,
+        /** Only while it is requested or expired: how many other ones that the staff can still answer have its number. */
+        public ?int $sameNumber = null,
     ) {
     }
 
@@ -89,7 +91,7 @@ final readonly class Reservation
             'stateChangedBy' => $this->stateChangedBy,
             'steps' => ReservationSteps::possible($this, $now->setTimezone($timeZone)),
             // Only here: without guests online every answer is as it was before.
-            ...($this->isOnline ? ['request' => ['holdUntil' => $local($this->holdUntil), 'cancelledBy' => $this->cancelledBy]] : []),
+            ...($this->isOnline ? ['request' => ['holdUntil' => $local($this->holdUntil), 'cancelledBy' => $this->cancelledBy, 'sameNumber' => $this->sameNumber]] : []),
         ];
     }
 }
