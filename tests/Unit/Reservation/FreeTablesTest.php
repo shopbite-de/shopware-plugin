@@ -26,7 +26,8 @@ class FreeTablesTest extends TestCase
         yield 'fewest empty seats, then the order of the restaurant' => [4, ['T3'], ['T3', 'T4', 'T5', 'T2']];
         yield 'smallest number of people counts' => [1, ['T2'], ['T2', 'T5', 'T3', 'T4']];
         yield 'larger table' => [6, ['T5'], ['T5', 'T2', 'T3', 'T4']];
-        yield 'nothing fits: nothing suggested, the staff puts tables together' => [9, [], ['T5', 'T2', 'T3', 'T4']];
+        yield 'too many for one table: two together' => [9, ['T5', 'T3'], ['T5', 'T2', 'T3', 'T4']];
+        yield 'too many for all tables' => [17, [], ['T5', 'T2', 'T3', 'T4']];
     }
 
     /**
@@ -40,6 +41,54 @@ class FreeTablesTest extends TestCase
 
         self::assertSame($suggested, $free->suggestedIds());
         self::assertSame($order, array_column($free->toArray()['freeTables'], 'id'));
+    }
+
+    /**
+     * Rooms with the largest numbers of people of their free tables, e.g. A4 = a table for up to 4 in room A.
+     *
+     * @return iterable<string, array{int, list<string>, list<string>, 3?: list<string>}>
+     */
+    public static function largeParties(): iterable
+    {
+        yield 'the last table is the smallest that is enough' => [6, ['A2', 'A4', 'A3'], ['A4', 'A2']];
+        yield 'as many as it takes' => [9, ['A2', 'A4', 'A3'], ['A4', 'A3', 'A2']];
+        yield 'never from two rooms' => [6, ['A4', 'B2'], []];
+        yield 'the room that needs fewer tables' => [6, ['A2', 'A2', 'A2', 'B4', 'B4'], ['B4', 'B4']];
+        yield 'the room with fewer empty seats' => [6, ['A4', 'A4', 'B4', 'B2'], ['B4', 'B2']];
+        yield 'equal rooms: the order of the restaurant' => [6, ['B4', 'B2', 'A4', 'A2'], ['B4', 'B2']];
+        yield 'a free table is large enough, but for more people: the staff decides' => [3, ['A2', 'A2', 'A8'], []];
+        yield 'not where guests stay longer' => [4, ['A2', 'A2', 'B2', 'B2', 'B2'], ['B2', 'B2'], ['A2']];
+        yield 'where guests stay longer rather than nowhere' => [4, ['A2', 'A2'], ['A2', 'A2'], ['A2']];
+        yield 'more tables than an entry can have' => [21, array_fill(0, 30, 'A1'), []];
+        yield 'as many tables as an entry can have' => [20, array_fill(0, 30, 'A1'), array_fill(0, 20, 'A1')];
+    }
+
+    /**
+     * @param list<string> $tables
+     * @param list<string> $expected
+     * @param list<string> $stillSeated
+     */
+    #[DataProvider('largeParties')]
+    public function testSeveralTablesOfOneRoomForAGroup(int $people, array $tables, array $expected, array $stillSeated = []): void
+    {
+        $free = [];
+        foreach ($tables as $index => $table) {
+            $max = (int) substr($table, 1);
+            $free[] = new DiningTable($table . '-' . $index, $table, $table[0], $table[0], $max === 8 ? 5 : 1, $max, true);
+        }
+        $marked = [];
+        foreach ($free as $table) {
+            if (\in_array($table->name, $stillSeated, true)) {
+                $marked[$table->id] = 'r1';
+            }
+        }
+        $freeTables = new FreeTables($free, $people, $marked);
+        $suggested = $freeTables->suggestedIds();
+
+        self::assertSame($expected, array_map(static fn (string $id): string => explode('-', $id)[0], $suggested));
+        self::assertSame(\count($suggested), \count(array_unique($suggested)));
+        self::assertSame([], $freeTables->missing($suggested));
+        self::assertSame(array_intersect($expected, $stillSeated) !== [], $freeTables->isStillSeated($suggested));
     }
 
     public function testNamesWhatIsNotFree(): void

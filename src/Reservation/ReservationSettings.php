@@ -22,6 +22,9 @@ final readonly class ReservationSettings
     public const int MIN_MINUTES = 15;
     public const int MAX_MINUTES = 720;
 
+    /** What this version of the plugin can do beyond its first book, for clients that meet older ones. */
+    private const array FEATURES = ['freeTimes', 'walkIn', 'restore', 'resume'];
+
     /** Hours without a deletion after which the client warns: the daily task missed a run. */
     private const int DELETION_OVERDUE_HOURS = 48;
 
@@ -126,6 +129,8 @@ final readonly class ReservationSettings
 
         return [
             'reservations' => $this->mode,
+            // Not while it is off: then every answer is as it was before.
+            ...($this->isOn() ? ['features' => self::FEATURES] : []),
             'durations' => $this->durations,
             'deleteAfterDays' => $this->deleteAfterDays,
             'deletion' => [

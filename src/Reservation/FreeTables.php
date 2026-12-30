@@ -12,7 +12,17 @@ namespace ShopBite\Reservation;
  * 3. fewest empty seats
  * 4. the restaurant's own order of rooms and tables
  *
- * Only a table that fits is suggested. A group that needs several tables gets them from the staff.
+ * Only a table that fits is suggested. When no free table is large enough, several of one room are
+ * suggested together. First difference decides:
+ *
+ * 1. where no guests have stayed past their planned end
+ * 2. fewest tables
+ * 3. fewest empty seats
+ * 4. the restaurant's own order of rooms
+ *
+ * In a room the largest tables come first, and the last one is the smallest that is enough. The
+ * smallest number of people of a table does not count then: the group is too large for each of them.
+ * Whether they can be put together is up to the staff.
  */
 final readonly class FreeTables
 {
@@ -58,13 +68,85 @@ final readonly class FreeTables
     }
 
     /**
-     * @return list<string> the one best table, or nothing
+     * @return list<string> the one best table, several together, or nothing
      */
     public function suggestedIds(): array
     {
         $best = $this->tables[0] ?? null;
 
-        return $best !== null && $best->fits($this->people) ? [$best->id] : [];
+        return $best !== null && $best->fits($this->people) ? [$best->id] : $this->together();
+    }
+
+    /**
+     * Whether guests who have stayed past their planned end may still sit at one of these tables.
+     *
+     * @param list<string> $tableIds
+     */
+    public function isStillSeated(array $tableIds): bool
+    {
+        return array_any($tableIds, fn (string $id): bool => isset($this->stillSeated[$id]));
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function together(): array
+    {
+        if (array_any($this->tables, fn (DiningTable $table): bool => $table->maxPeople >= $this->people)) {
+            return [];
+        }
+        $unmarked = array_values(array_filter($this->tables, fn (DiningTable $table): bool => !isset($this->stillSeated[$table->id])));
+
+        return $this->bestGroup($unmarked) ?: $this->bestGroup($this->tables);
+    }
+
+    /**
+     * @param list<DiningTable> $tables in the order of the restaurant
+     *
+     * @return list<string>
+     */
+    private function bestGroup(array $tables): array
+    {
+        $rooms = [];
+        foreach ($tables as $table) {
+            $rooms[$table->roomId][] = $table;
+        }
+        $best = [];
+        $bestRank = null;
+        foreach ($rooms as $room) {
+            $group = $this->groupIn($room);
+            $rank = [\count($group), array_sum(array_column($group, 'maxPeople'))];
+            if ($group !== [] && ($bestRank === null || $rank < $bestRank)) {
+                [$best, $bestRank] = [$group, $rank];
+            }
+        }
+
+        return array_column($best, 'id');
+    }
+
+    /**
+     * @param non-empty-list<DiningTable> $tables of one room, each too small for the group
+     *
+     * @return list<DiningTable> empty when they are not enough
+     */
+    private function groupIn(array $tables): array
+    {
+        usort($tables, static fn (DiningTable $a, DiningTable $b): int => $b->maxPeople <=> $a->maxPeople);
+        $group = [];
+        $rest = $this->people;
+        while ($tables !== [] && \count($group) < Entry::MAX_TABLES) {
+            $enough = array_filter($tables, static fn (DiningTable $table): bool => $table->maxPeople >= $rest);
+            if ($enough !== []) {
+                $smallest = min(array_column($enough, 'maxPeople'));
+
+                return [...$group, ...\array_slice(array_filter($enough, static fn (DiningTable $table): bool => $table->maxPeople === $smallest), 0, 1)];
+            }
+            $largest = array_shift($tables);
+            $group[] = $largest;
+            $rest -= $largest->maxPeople;
+        }
+
+        return [];
     }
 
     /**

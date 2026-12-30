@@ -44,7 +44,7 @@ final class ReservationRefused extends \RuntimeException
         self::NOT_FOUND => [Response::HTTP_NOT_FOUND, 'Reservation not found.'],
         self::OFF => [Response::HTTP_CONFLICT, 'Table reservations are switched off for this sales channel.'],
         self::TABLE_TAKEN => [Response::HTTP_CONFLICT, 'A table is not free at that time.'],
-        self::NO_TABLE => [Response::HTTP_CONFLICT, 'No single free table fits this number of people at that time.'],
+        self::NO_TABLE => [Response::HTTP_CONFLICT, 'No free table fits this number of people at that time.'],
         self::CHANGED => [Response::HTTP_CONFLICT, 'The reservation has been changed meanwhile.'],
         self::STEP_NOT_POSSIBLE => [Response::HTTP_CONFLICT, 'This step is not possible in the present state.'],
         self::NOT_STARTED => [Response::HTTP_CONFLICT, 'The visit has not begun yet.'],

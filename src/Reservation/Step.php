@@ -15,6 +15,8 @@ enum Step: string
     case Free = 'free';
     case Move = 'move';
     case Change = 'change';
+    case Restore = 'restore';
+    case Resume = 'resume';
 
     /**
      * The action of Shopware's state machine from this state; null when the state stays.
@@ -25,7 +27,8 @@ enum Step: string
             self::Cancel => ReservationStates::ACTION_CANCEL,
             self::Seat => ReservationStates::ACTION_SEAT,
             self::NoShow => $state === ReservationStates::SEATED ? ReservationStates::ACTION_TAKE_BACK : ReservationStates::ACTION_NO_SHOW,
-            self::Free, self::Move, self::Change => null,
+            self::Restore => ReservationStates::ACTION_RESTORE,
+            self::Free, self::Move, self::Change, self::Resume => null,
         };
     }
 }

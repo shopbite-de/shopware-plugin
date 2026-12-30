@@ -22,6 +22,8 @@ final class ReservationStates
     public const string ACTION_NO_SHOW = 'no_show';
     public const string ACTION_TAKE_BACK = 'take_back';
 
+    public const string ACTION_RESTORE = 'restore';
+
     /** @var list<string> the states in which a reservation takes its tables, until its end or until it is freed */
     public const array BLOCKING = [self::CONFIRMED, self::SEATED];
 
@@ -37,5 +39,6 @@ final class ReservationStates
         [self::ACTION_SEAT, self::NO_SHOW, self::SEATED],
         [self::ACTION_NO_SHOW, self::CONFIRMED, self::NO_SHOW],
         [self::ACTION_TAKE_BACK, self::SEATED, self::CONFIRMED],
+        [self::ACTION_RESTORE, self::CANCELLED, self::CONFIRMED],
     ];
 }
