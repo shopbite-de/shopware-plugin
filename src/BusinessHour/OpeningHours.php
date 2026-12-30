@@ -14,7 +14,9 @@ use ShopBite\Holiday\HolidayCollection;
  * Every day passed in is midnight in the shop's time zone.
  *
  * - A row that closes at or before its opening time runs into the next day.
- * - A row up to 24:00 goes on in one that opens at 00:00 the next day (services()).
+ * - A row up to 24:00 goes on in one that opens at 00:00 the next day (services()). Whether that
+ *   second row is an opening of the next day as well: for orders it is (services()), for table
+ *   reservations it is not (ownServices()).
  * - Opening hours are what the clock on the wall shows. A closing time that comes twice when the
  *   clock is set back is the second one (services()), an opening time the first; one that is
  *   skipped is as much later.
@@ -47,7 +49,8 @@ final readonly class OpeningHours
 
     /**
      * The openings of a day as a guest sees them: one up to 24:00 lasts as long
-     * as the one that goes on from 00:00 on the next day.
+     * as the one that goes on from 00:00 on the next day. That one is also in the list of its own
+     * day, see ownServices().
      *
      * @return list<array{\DateTimeImmutable, \DateTimeImmutable}>
      */
@@ -56,10 +59,10 @@ final readonly class OpeningHours
         $midnight = $day->modify('+1 day')->setTime(0, 0);
         $services = [];
         foreach ($this->intervals($day) as [$opens, $closes]) {
-            if ($closes->getTimestamp() === $midnight->getTimestamp() && $opens > $day->setTime(0, 0)) {
-                foreach ($this->intervals($midnight) as [$nextOpens, $nextCloses]) {
-                    if ($nextOpens->getTimestamp() === $midnight->getTimestamp() && $nextCloses->format('Y-m-d') === $midnight->format('Y-m-d')) {
-                        $closes = max($closes, $nextCloses);
+            if (self::runsUpTo($midnight, [$opens, $closes], $day)) {
+                foreach ($this->intervals($midnight) as $next) {
+                    if (self::continues($midnight, $next)) {
+                        $closes = max($closes, $next[1]);
                     }
                 }
             }
@@ -67,6 +70,51 @@ final readonly class OpeningHours
         }
 
         return $services;
+    }
+
+    /**
+     * The openings of a day without a row from 00:00 in which only the evening before goes on, also
+     * when that evening is a holiday. So a night is the same whether it is entered as one row
+     * (18:00-02:00) or as two (18:00-24:00 and 00:00-02:00 the next day).
+     *
+     * | the row of this day | the day before                              | an opening of this day |
+     * | ------------------- | ------------------------------------------- | ---------------------- |
+     * | from 00:00          | has a row to 24:00 that began after 00:00   | no                     |
+     * | from 00:00          | is closed, or closes before 24:00           | yes                    |
+     * | from 00:00          | is open from 00:00 to 24:00                 | yes                    |
+     * | 00:00 to 24:00      | any                                         | yes                    |
+     * | later than 00:00    | any                                         | yes                    |
+     *
+     * @return list<array{\DateTimeImmutable, \DateTimeImmutable}>
+     */
+    public function ownServices(\DateTimeImmutable $day): array
+    {
+        $midnight = $day->setTime(0, 0);
+        $yesterday = $midnight->modify('-1 day');
+        $goesOn = array_any($this->intervals($yesterday), static fn (array $row): bool => self::runsUpTo($midnight, $row, $yesterday));
+
+        return array_values(array_filter(
+            $this->services($day),
+            static fn (array $service): bool => !$goesOn || !self::continues($midnight, $service),
+        ));
+    }
+
+    /**
+     * @param array{\DateTimeImmutable, \DateTimeImmutable} $row of the day
+     */
+    private static function runsUpTo(\DateTimeImmutable $midnight, array $row, \DateTimeImmutable $day): bool
+    {
+        return $row[1]->getTimestamp() === $midnight->getTimestamp() && $row[0] > $day->setTime(0, 0);
+    }
+
+    /**
+     * Whether the evening before can go on in this row: from midnight on, but not all day long.
+     *
+     * @param array{\DateTimeImmutable, \DateTimeImmutable} $row
+     */
+    private static function continues(\DateTimeImmutable $midnight, array $row): bool
+    {
+        return $row[0]->getTimestamp() === $midnight->getTimestamp() && $row[1]->format('Y-m-d') === $midnight->format('Y-m-d');
     }
 
     /**

@@ -346,7 +346,7 @@ A reservation that a guest asked for online has one more field, others do not ha
 }
 ```
 
-`reservations` holds all states, sorted by start. `services` are the opening hours of the day, also on a holiday, when no entry is possible. A holiday or new opening hours entered later cancel nothing: the reservations of that day stay in the list.
+`reservations` holds all states, sorted by start. `services` are the opening hours of the day, also on a holiday, when no entry is possible. A night entered as two rows (17:30 to 24:00, and 00:00 to 02:00 of the next day) is one service of the day it began, as if it were one row. A holiday or new opening hours entered later cancel nothing: the reservations of that day stay in the list.
 
 ### Free tables
 
@@ -545,7 +545,7 @@ So a restaurant that is overrun goes back to `book`, and whoever has asked alrea
 
 #### Options
 
-`{"people": 2, "day": "2027-01-02", "time": "19:00"}`, day and time as on the clock in the restaurant. 00:30 for a day that is open past midnight is in the night that follows.
+`{"people": 2, "day": "2027-01-02", "time": "19:00"}`, day and time as on the clock in the restaurant. 00:30 for a day that is open past midnight is in the night that follows, also when the hours after midnight are a row of their own. It is in the morning of the day itself only when that day opens at 00:00 and the evening before does not run into it (closed, or open around the clock).
 
 ```json
 {

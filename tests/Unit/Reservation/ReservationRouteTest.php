@@ -627,11 +627,26 @@ class ReservationRouteTest extends TestCase
         yield 'clock set forward, 02:00 to 03:00 is missing' => ['2027-03-27', '2027-03-27T06:00:00Z', 10 + 40, '2027-03-27T11:40:00+01:00', '2027-03-28T03:45:00+02:00'];
         yield 'clock set back, 02:00 to 03:00 comes twice' => ['2027-10-30', '2027-10-30T06:00:00Z', 10 + 48, '2027-10-30T11:40:00+02:00', '2027-10-31T03:45:00+01:00'];
         yield 'holiday' => ['2027-01-02', '2027-01-01T12:00:00Z', 0, null, null, '2027-01-02'];
-        yield 'after a holiday the row past midnight is a day of its own' => ['2027-01-03', '2027-01-01T12:00:00Z', 16 + 20, '2027-01-03T00:00:00+01:00', '2027-01-03T21:45:00+01:00', '2027-01-02'];
+        yield 'after a holiday the row past midnight is closed as well' => ['2027-01-03', '2027-01-01T12:00:00Z', 20, '2027-01-03T17:00:00+01:00', '2027-01-03T21:45:00+01:00', '2027-01-02'];
         yield 'closed day' => ['2027-01-04', '2027-01-01T12:00:00Z', 0, null, null];
         yield 'today: what would be over is missing' => ['2027-01-02', '2027-01-02T20:07:00Z', 15 + 16, '2027-01-02T20:15:00+01:00', '2027-01-03T03:45:00+01:00'];
         yield 'a day that has passed' => ['2027-01-01', '2027-01-02T12:00:00Z', 0, null, null];
         yield 'too far ahead' => ['2028-01-08', '2027-01-02T12:00:00Z', 0, null, null];
+    }
+
+    public function testTheOpeningsOfADayAreTheSameForANightInTwoRows(): void
+    {
+        $services = [];
+        foreach ([[[6, '17:00', '04:00']], [[6, '17:00', '24:00'], [7, '00:00', '04:00']]] as $night) {
+            $this->hours->clear();
+            foreach ([...$night, [7, '17:00', '22:00']] as $row) {
+                $this->open(...$row);
+            }
+            $services[] = array_column(self::json($this->route->days(self::CHANNEL, new Request(['day' => '2027-01-02', 'until' => '2027-01-03']), $this->context))['days'], 'services');
+        }
+
+        self::assertSame([[['opensAt' => '2027-01-02T17:00:00+01:00', 'closesAt' => '2027-01-03T04:00:00+01:00']], [['opensAt' => '2027-01-03T17:00:00+01:00', 'closesAt' => '2027-01-03T22:00:00+01:00']]], $services[0]);
+        self::assertSame($services[0], $services[1]);
     }
 
     /**

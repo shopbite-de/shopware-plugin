@@ -145,7 +145,8 @@ final readonly class GuestTimes
 
     /**
      * The moment a guest means with a day and a time: 00:30 of a Friday that is open until two is
-     * in the night that follows, as in the list of that day.
+     * in the night that follows, as in the list of that day. Only a day that opens at midnight
+     * itself (OpeningHours::ownServices()) has its own 00:30.
      *
      * @param string $time H:i
      */
@@ -188,7 +189,7 @@ final readonly class GuestTimes
             if ($this->hours->isHoliday($day)) {
                 continue;
             }
-            $services = $this->hours->services($day);
+            $services = $this->hours->ownServices($day);
             usort($services, static fn (array $one, array $other): int => $one[0] <=> $other[0]);
             foreach ($services as [$opens, $closes]) {
                 if ($closes > $from) {
@@ -206,11 +207,11 @@ final readonly class GuestTimes
 
     private function isOpening(\DateTimeImmutable $day, \DateTimeImmutable $startsAt): bool
     {
-        return array_any($this->hours->services($day), static fn (array $service): bool => $service[0]->getTimestamp() === $startsAt->getTimestamp());
+        return array_any($this->hours->ownServices($day), static fn (array $service): bool => $service[0]->getTimestamp() === $startsAt->getTimestamp());
     }
 
     private function isInServiceOf(\DateTimeImmutable $day, \DateTimeImmutable $moment): bool
     {
-        return array_any($this->hours->services($day), static fn (array $service): bool => $service[0] <= $moment && $moment < $service[1]);
+        return array_any($this->hours->ownServices($day), static fn (array $service): bool => $service[0] <= $moment && $moment < $service[1]);
     }
 }
