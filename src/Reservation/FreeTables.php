@@ -48,15 +48,17 @@ final readonly class FreeTables
      * @param list<TableUse>     $uses   by the other reservations
      * @param list<string>       $ownIds the tables the reservation has
      * @param \DateTimeImmutable $from   not in the past
+     * @param bool               $onlyEmpty not where guests stay past their planned end either
      */
-    public static function among(array $tables, array $uses, array $ownIds, int $people, \DateTimeImmutable $from, \DateTimeImmutable $to, \DateTimeImmutable $now): self
+    public static function among(array $tables, array $uses, array $ownIds, int $people, \DateTimeImmutable $from, \DateTimeImmutable $to, \DateTimeImmutable $now, bool $onlyEmpty = false): self
     {
         $taken = $stillSeated = [];
         foreach ($uses as $use) {
-            if ($use->takes($from, $to)) {
+            $isOverstayed = $use->isOverstayed($from, $now);
+            if ($use->takes($from, $to) || ($onlyEmpty && $isOverstayed)) {
                 $taken[] = $use->tableId;
             }
-            if ($use->isOverstayed($from, $now)) {
+            if ($isOverstayed) {
                 $stillSeated[$use->tableId] = $use->reservationId;
             }
         }

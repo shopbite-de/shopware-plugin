@@ -7,6 +7,7 @@ namespace ShopBite\Tests\Unit\Reservation;
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\Attributes\UsesClass;
 use PHPUnit\Framework\Attributes\UsesNamespace;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -949,7 +950,7 @@ class ReservationRouteTest extends TestCase
         yield 'resume, others have the table' => ['resume', $end, [self::TABLE_1], $taken];
         yield 'resume, the table is deleted' => ['resume', $end, [], $taken];
         yield 'resume after the planned end, others have the table' => ['resume', '2027-01-02 17:30:00.000', [self::TABLE_1], $taken];
-        yield 'resume after the planned end, the table is deleted' => ['resume', '2027-01-02 17:30:00.000', [], [200, null]];
+        yield 'resume after the planned end, the table is deleted' => ['resume', '2027-01-02 17:30:00.000', [], $taken];
     }
 
     /**
@@ -974,6 +975,112 @@ class ReservationRouteTest extends TestCase
             self::assertSame([self::TABLE_2], self::json($response)['errors'][0]['meta']['suggestedTableIds']);
             self::assertSame(200, $this->route->step(self::CHANNEL, self::ID, $step, self::body(['revision' => 3, 'tableIds' => [self::TABLE_2]]), $this->context)->getStatusCode());
         }
+    }
+
+    /**
+     * Eight at two tables with four seats each. The second one was deleted, and its assignment with it.
+     */
+    #[TestWith(['restore'])]
+    #[TestWith(['resume'])]
+    public function testATapIsNotTakenBackAtOnlyAPartOfTheTables(string $step): void
+    {
+        $this->state = $step === 'restore' ? ReservationStates::CANCELLED : ReservationStates::SEATED;
+        $this->freedAt = $step === 'restore' ? null : '2027-01-02 17:20:00.000';
+        $this->people = 8;
+        $refused = $this->call('step', $step);
+
+        self::assertSame([409, 'SHOPBITE__RESERVATION_TABLE_TAKEN'], self::seen($refused));
+        $meta = self::json($refused)['errors'][0]['meta'];
+        self::assertSame([[], [self::TABLE_1, self::TABLE_2]], [$meta['tableIds'], $meta['suggestedTableIds']]);
+        self::assertSame([], $this->writes());
+        // Squeezed in on purpose.
+        self::assertSame(200, $this->route->step(self::CHANNEL, self::ID, $step, self::body(['revision' => 3, 'tableIds' => [self::TABLE_1]]), $this->context)->getStatusCode());
+    }
+
+    public function testSqueezedInGuestsWhoComeAfterAllSitDownWithoutNamingTheirTable(): void
+    {
+        $this->state = ReservationStates::NO_SHOW;
+        $this->people = 5;
+
+        self::assertSame(200, $this->call('step', 'seat')->getStatusCode());
+    }
+
+    /**
+     * The newer guests are past their planned end, but have not left.
+     */
+    public function testGuestsAreNotResumedWhereOthersStillSit(): void
+    {
+        $this->openOnSaturday();
+        $this->state = ReservationStates::SEATED;
+        $this->freedAt = '2027-01-02 16:20:00.000';
+        $this->uses = [self::use(self::TABLE_1, 'seated', '2027-01-02 16:25:00.000', '2027-01-02 17:55:00.000')];
+        $refused = $this->call('step', 'resume');
+
+        self::assertSame([409, 'SHOPBITE__RESERVATION_TABLE_TAKEN'], self::seen($refused));
+        $meta = self::json($refused)['errors'][0]['meta'];
+        self::assertSame([[self::TABLE_1], [self::TABLE_2], [self::TABLE_2]], [$meta['tableIds'], $meta['suggestedTableIds'], array_column($meta['freeTables'], 'id')]);
+        self::assertSame([], $this->writes());
+        // New guests can have the table as before.
+        self::assertSame(201, $this->walkIn(['tableIds' => [self::TABLE_1]])->getStatusCode());
+    }
+
+    public function testAnIntegrationIsTheAuthorInTheHistory(): void
+    {
+        $this->state = ReservationStates::SEATED;
+        $this->context = new Context(new AdminApiSource(null, self::USER));
+
+        self::assertSame(200, $this->call('step', 'free')->getStatusCode());
+        $note = $this->connection->position('INSERT INTO state_machine_history');
+        self::assertNotNull($note);
+        self::assertStringContainsString('integration_id', $this->connection->statements[$note]);
+        self::assertSame([null, hex2bin(self::USER)], [$this->connection->parameters[$note]['user'], $this->connection->parameters[$note]['integration'] ?? null]);
+    }
+
+    public function testFreeTimesMarkWhereGuestsStillSit(): void
+    {
+        $this->openOnSaturday();
+        // Both tables, planned until 18:50 in Berlin; it is 19:00.
+        $this->uses = [
+            self::use(self::TABLE_1, 'seated', '2027-01-02 16:00:00.000', '2027-01-02 17:50:00.000'),
+            self::use(self::TABLE_2, 'seated', '2027-01-02 16:00:00.000', '2027-01-02 17:50:00.000'),
+        ];
+        $times = array_column(self::json($this->route->freeTimes(self::CHANNEL, new Request(['day' => '2027-01-02', 'people' => '2']), $this->context))['times'], 'stillSeated', 'startsAt');
+
+        self::assertSame([true, true, false], [$times['2027-01-02T19:00:00+01:00'], $times['2027-01-02T21:45:00+01:00'], $times['2027-01-02T22:00:00+01:00']]);
+    }
+
+    public function testFreeTimesReadTheUsesFromTheFirstStartToTheLastEnd(): void
+    {
+        $this->openOnSaturday();
+        $this->route->freeTimes(self::CHANNEL, new Request(['day' => '2027-01-02', 'people' => '2']), $this->context);
+        $uses = $this->connection->position('AS table_id');
+
+        self::assertNotNull($uses);
+        // Now less the longest visit and stay, and 23:45 in Berlin with its two hours.
+        self::assertSame(['2027-01-02 03:00:00.000', '2027-01-03 00:45:00.000'], [$this->connection->parameters[$uses]['earliest'], $this->connection->parameters[$uses]['to']]);
+    }
+
+    public function testTheStepsOfAnAnswerKnowTheDayOfTheRestaurant(): void
+    {
+        $this->state = ReservationStates::SEATED;
+        $this->freedAt = '2027-01-02 19:00:00.000';
+        $steps = [];
+        foreach (['2027-01-02T22:59:59Z', '2027-01-02T23:30:00Z'] as $now) {
+            $this->now = $now;
+            $this->openTheBook();
+            $steps[] = self::json($this->call('days'))['reservations'][0]['steps'];
+        }
+
+        self::assertSame([['resume'], []], $steps);
+    }
+
+    public function testWhoChangedTheStateIsNotWhoFreedTheTable(): void
+    {
+        $this->call('days');
+        $changes = $this->connection->position('FROM state_machine_history h');
+
+        self::assertNotNull($changes);
+        self::assertStringContainsString('AND h.from_state_id <> h.to_state_id ORDER BY', $this->connection->statements[$changes]);
     }
 
     public function testTheDayOfTheVisitIsTheOneOfTheRestaurant(): void
