@@ -25,6 +25,7 @@ final readonly class Reservation
         public \DateTimeImmutable $endsAt,
         public ?\DateTimeImmutable $freedAt,
         public int $people,
+        /** Empty for guests without a reservation who gave none. */
         public string $name,
         public ?string $phone,
         public ?string $note,
@@ -76,7 +77,7 @@ final readonly class Reservation
             'createdAt' => $local($this->createdAt),
             'stateChangedAt' => $local($this->stateChangedAt),
             'stateChangedBy' => $this->stateChangedBy,
-            'steps' => ReservationSteps::possible($this, $now),
+            'steps' => ReservationSteps::possible($this, $now->setTimezone($timeZone)),
         ];
     }
 }

@@ -255,7 +255,7 @@ final readonly class ReservationStore
     /**
      * Counts the revision up and notes the step; the state is written by the state machine.
      *
-     * @param array{day?: string, starts_at?: \DateTimeImmutable, ends_at?: \DateTimeImmutable, freed_at?: \DateTimeImmutable, cancelled_at?: \DateTimeImmutable, people?: int, name?: string, phone?: ?string, note?: ?string} $changes
+     * @param array{day?: string, starts_at?: \DateTimeImmutable, ends_at?: \DateTimeImmutable, freed_at?: ?\DateTimeImmutable, cancelled_at?: ?\DateTimeImmutable, people?: int, name?: string, phone?: ?string, note?: ?string} $changes
      */
     public function update(string $id, Step $step, array $changes, \DateTimeImmutable $now): void
     {
@@ -264,6 +264,31 @@ final readonly class ReservationStore
         $this->connection->executeStatement(
             'UPDATE shopbite_reservation SET revision = revision + 1, last_step = :step, updated_at = :now' . $assignments . ' WHERE id = :id',
             [...$values, 'step' => $step->value, 'now' => self::stored($now), 'id' => Uuid::fromHexToBytes($id)],
+        );
+    }
+
+    /**
+     * Notes a step that keeps the state in Shopware's state history, as from this state to itself.
+     * The state machine writes nothing for such a step, and cannot: it takes it as done.
+     */
+    public function noteInHistory(string $id, Step $step, ?string $userId, \DateTimeImmutable $now): void
+    {
+        $this->connection->executeStatement(
+            'INSERT INTO state_machine_history
+                (id, referenced_id, referenced_version_id, state_machine_id, entity_name, from_state_id, to_state_id, action_name, user_id, created_at)
+             SELECT :historyId, r.id, :version, s.state_machine_id, :entity, s.id, s.id, :step, :user, :now
+             FROM shopbite_reservation r
+             INNER JOIN state_machine_state s ON s.id = r.state_id
+             WHERE r.id = :id',
+            [
+                'historyId' => Uuid::randomBytes(),
+                'version' => Uuid::fromHexToBytes(Defaults::LIVE_VERSION),
+                'entity' => ReservationDefinition::ENTITY_NAME,
+                'step' => $step->value,
+                'user' => $userId === null ? null : Uuid::fromHexToBytes($userId),
+                'now' => self::stored($now),
+                'id' => Uuid::fromHexToBytes($id),
+            ],
         );
     }
 
@@ -528,11 +553,12 @@ final readonly class ReservationStore
         }
 
         // The last row of each reservation wins. Ids count up, for two changes in one millisecond.
+        // Rows from a state to itself (noteInHistory()) are no change of the state.
         $changes = $this->connection->fetchAllAssociativeIndexed(
             'SELECT h.referenced_id, h.created_at, u.username, TRIM(CONCAT(u.first_name, \' \', u.last_name)) AS name
              FROM state_machine_history h
              LEFT JOIN `user` u ON u.id = h.user_id
-             WHERE h.referenced_id IN (:ids) AND h.entity_name = :entity
+             WHERE h.referenced_id IN (:ids) AND h.entity_name = :entity AND h.from_state_id <> h.to_state_id
              ORDER BY h.created_at, h.id',
             ['ids' => $ids, 'entity' => ReservationDefinition::ENTITY_NAME],
             self::IDS,

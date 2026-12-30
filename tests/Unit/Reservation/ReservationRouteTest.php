@@ -15,6 +15,7 @@ use ShopBite\BusinessHour\BusinessHourCollection;
 use ShopBite\BusinessHour\BusinessHourEntity;
 use ShopBite\BusinessHour\OpeningHours;
 use ShopBite\Holiday\HolidayCollection;
+use ShopBite\Holiday\HolidayEntity;
 use ShopBite\Reservation\Api\ReservationRoute;
 use ShopBite\Reservation\DeferredEvents;
 use ShopBite\Reservation\ReservationBook;
@@ -31,6 +32,7 @@ use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\EntitySearchResult;
 use Shopware\Core\System\StateMachine\Aggregation\StateMachineState\StateMachineStateCollection;
 use Shopware\Core\System\StateMachine\StateMachineRegistry;
+use Shopware\Core\System\StateMachine\Transition;
 use Symfony\Component\Clock\MockClock;
 use Symfony\Component\EventDispatcher\EventDispatcher;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -65,11 +67,15 @@ class ReservationRouteTest extends TestCase
     private bool $isActive = true;
     private int $people = 2;
     private bool $isBigTableThere = false;
-    /** @var non-empty-list<string> the tables of the reservation */
+    /** @var list<string> the tables of the reservation */
     private array $ownTables = [self::TABLE_1];
     /** @var list<array<string, ?string>> tables taken by others */
     private array $uses = [];
     private string $endsAt = '2027-01-02 20:00:00.000';
+    private string $now = self::NOW;
+    private ?string $freedAt = null;
+    private ?string $attempt = null;
+    private HolidayCollection $holidays;
     private string $durations = '[{"upToPeople":null,"minutes":120}]';
 
     private FakeConnection $connection;
@@ -85,13 +91,22 @@ class ReservationRouteTest extends TestCase
     {
         $this->connection = new FakeConnection($this->read(...));
         $this->hours = new BusinessHourCollection();
+        $this->holidays = new HolidayCollection();
         $this->stateMachine = $this->createMock(StateMachineRegistry::class);
         $this->dispatcher = new EventDispatcher();
         $this->events = new DeferredEvents($this->dispatcher);
         $this->context = new Context(new AdminApiSource(self::USER));
-        $calendar = new RestaurantCalendar($this->connection, $this->nothing($this->hours), $this->nothing(new HolidayCollection()));
+        $this->openTheBook();
+    }
+
+    /**
+     * At the time $now.
+     */
+    private function openTheBook(): void
+    {
+        $calendar = new RestaurantCalendar($this->connection, $this->nothing($this->hours), $this->nothing($this->holidays));
         $this->route = new ReservationRoute(
-            new ReservationBook(new ReservationStore($this->connection), $calendar, $this->stateMachine, $this->events, new MockClock(self::NOW)),
+            new ReservationBook(new ReservationStore($this->connection), $calendar, $this->stateMachine, $this->events, new MockClock($this->now)),
             new BranchBinding($this->connection),
         );
     }
@@ -113,7 +128,9 @@ class ReservationRouteTest extends TestCase
             'PUT /tables' => ['shopbite_reservation_setup:update'],
             'GET ' => ['shopbite_reservation_desk:read'],
             'GET /free-tables' => ['shopbite_reservation_desk:read'],
+            'GET /free-times' => ['shopbite_reservation_desk:read'],
             'POST ' => ['shopbite_reservation_desk:update'],
+            'POST /walk-in' => ['shopbite_reservation_desk:update'],
             'POST /{id}/{step}' => ['shopbite_reservation_desk:update'],
         ], $privileges);
     }
@@ -136,7 +153,9 @@ class ReservationRouteTest extends TestCase
         yield 'replace tables' => ['replaceTables'];
         yield 'days' => ['days'];
         yield 'free tables' => ['freeTables'];
+        yield 'free times' => ['freeTimes'];
         yield 'enter' => ['enter'];
+        yield 'walk-in' => ['walkIn'];
         yield 'step' => ['step'];
     }
 
@@ -282,6 +301,7 @@ class ReservationRouteTest extends TestCase
     {
         yield 'days' => ['days'];
         yield 'free tables' => ['freeTables'];
+        yield 'free times' => ['freeTimes'];
         yield 'step' => ['cancel'];
     }
 
@@ -572,10 +592,416 @@ class ReservationRouteTest extends TestCase
 
     private function openOnSaturday(): void
     {
+        $this->open(6, '00:00', '24:00');
+    }
+
+    private function open(int $dayOfWeek, string $opens, string $closes): void
+    {
         $hours = new BusinessHourEntity();
-        $hours->setUniqueIdentifier('saturday');
-        $hours->assign(['dayOfWeek' => 6, 'openingTime' => '00:00', 'closingTime' => '24:00']);
+        $hours->setUniqueIdentifier($dayOfWeek . $opens);
+        $hours->assign(['dayOfWeek' => $dayOfWeek, 'openingTime' => $opens, 'closingTime' => $closes]);
         $this->hours->add($hours);
+    }
+
+    /**
+     * A day of Friday 18:00-02:00, Saturday 11:40-14:00 and 17:00-24:00, Sunday 00:00-04:00 and
+     * 17:00-22:00. Both tables are taken for an hour in the evening, the first one for longer.
+     *
+     * @return iterable<string, array{string, string, int, ?string, ?string, 5?: string}> day, now, how many times, first, last, holiday
+     */
+    public static function evenings(): iterable
+    {
+        yield 'two openings, one off the quarter, the second past midnight in two rows' => ['2027-01-02', '2027-01-01T12:00:00Z', 10 + 44, '2027-01-02T11:40:00+01:00', '2027-01-03T03:45:00+01:00'];
+        yield 'past midnight' => ['2027-01-01', '2027-01-01T12:00:00Z', 32, '2027-01-01T18:00:00+01:00', '2027-01-02T01:45:00+01:00'];
+        yield 'what belongs to the evening before is not in the list' => ['2027-01-03', '2027-01-01T12:00:00Z', 20, '2027-01-03T17:00:00+01:00', '2027-01-03T21:45:00+01:00'];
+        yield 'clock set forward, 02:00 to 03:00 is missing' => ['2027-03-27', '2027-03-27T06:00:00Z', 10 + 40, '2027-03-27T11:40:00+01:00', '2027-03-28T03:45:00+02:00'];
+        yield 'clock set back, 02:00 to 03:00 comes twice' => ['2027-10-30', '2027-10-30T06:00:00Z', 10 + 48, '2027-10-30T11:40:00+02:00', '2027-10-31T03:45:00+01:00'];
+        yield 'holiday' => ['2027-01-02', '2027-01-01T12:00:00Z', 0, null, null, '2027-01-02'];
+        yield 'after a holiday the row past midnight is a day of its own' => ['2027-01-03', '2027-01-01T12:00:00Z', 16 + 20, '2027-01-03T00:00:00+01:00', '2027-01-03T21:45:00+01:00', '2027-01-02'];
+        yield 'closed day' => ['2027-01-04', '2027-01-01T12:00:00Z', 0, null, null];
+        yield 'today: what would be over is missing' => ['2027-01-02', '2027-01-02T20:07:00Z', 15 + 16, '2027-01-02T20:15:00+01:00', '2027-01-03T03:45:00+01:00'];
+        yield 'a day that has passed' => ['2027-01-01', '2027-01-02T12:00:00Z', 0, null, null];
+        yield 'too far ahead' => ['2028-01-08', '2027-01-02T12:00:00Z', 0, null, null];
+    }
+
+    /**
+     * What the list calls free is entered at these tables, what it calls taken is refused, and what
+     * is not in the list is refused for its time or belongs to another day.
+     */
+    #[DataProvider('evenings')]
+    public function testFreeTimesAndEntriesNeverDisagree(string $day, string $now, int $count, ?string $first, ?string $last, ?string $holiday = null): void
+    {
+        $this->durations = '[{"upToPeople":null,"minutes":60}]';
+        foreach ([[5, '18:00', '02:00'], [6, '11:40', '14:00'], [6, '17:00', '24:00'], [7, '00:00', '04:00'], [7, '17:00', '22:00']] as $row) {
+            $this->open(...$row);
+        }
+        if ($holiday !== null) {
+            $entity = new HolidayEntity();
+            $entity->setUniqueIdentifier('holiday');
+            $entity->assign(['start' => new \DateTimeImmutable($holiday . 'T12:00:00Z'), 'end' => new \DateTimeImmutable($holiday . 'T12:00:00Z')]);
+            $this->holidays->add($entity);
+        }
+        $this->now = $now;
+        $this->openTheBook();
+        $midnight = new \DateTimeImmutable($day, new \DateTimeZone('Europe/Berlin'));
+        $evening = $midnight->setTime(20, 0)->setTimezone(new \DateTimeZone('UTC'));
+        $stored = static fn (string $more): string => $evening->modify($more)->format('Y-m-d H:i:s.v');
+        $this->uses = [
+            self::use(self::TABLE_1, 'confirmed', $stored('+0 hours'), $stored('+3 hours')),
+            self::use(self::TABLE_2, 'confirmed', $stored('+1 hour'), $stored('+2 hours')),
+            self::use(self::TABLE_1, 'confirmed', $stored('+6 hours'), $stored('+7 hours')),
+            self::use(self::TABLE_2, 'confirmed', $stored('+6 hours'), $stored('+7 hours')),
+        ];
+
+        foreach ([2, 8] as $people) {
+            $answer = self::json($this->route->freeTimes(self::CHANNEL, new Request(['day' => $day, 'people' => (string) $people]), $this->context));
+            $times = array_column($answer['times'], null, 'startsAt');
+            self::assertSame([$count, $first, $last], [\count($answer['times']), array_key_first($times), array_key_last($times)]);
+            self::assertCount($count, $times);
+            if ($count >= 32 && $holiday === null) {
+                self::assertSame([false, true], array_values(array_unique(self::sorted(array_column($times, 'free')))));
+            }
+
+            for ($minute = 0; $minute < 32 * 60; $minute += 5) {
+                $startsAt = $midnight->setTimestamp($midnight->getTimestamp() + 60 * $minute)->format(\DATE_ATOM);
+                $written = \count($this->connection->statements);
+                $entry = $this->route->enter(self::CHANNEL, self::body(['attemptId' => 'attempt-1', 'people' => $people, 'startsAt' => $startsAt, 'name' => 'Anna Muster']), $this->context);
+                $time = $times[$startsAt] ?? null;
+                if ($time !== null) {
+                    self::assertSame($time['free'] ? [201, null] : [409, 'SHOPBITE__RESERVATION_NO_TABLE'], self::seen($entry), $startsAt);
+                    self::assertSame($time['free'], $time['suggestedTableIds'] !== []);
+                }
+                $statements = \array_slice($this->connection->statements, $written, null, true);
+                $tables = $visitDay = [];
+                foreach ($statements as $index => $sql) {
+                    if (str_starts_with($sql, 'INSERT INTO shopbite_reservation_table_assignment')) {
+                        $tables[] = bin2hex($this->connection->parameters[$index]['table']);
+                    }
+                    if (str_starts_with($sql, 'INSERT INTO shopbite_reservation (')) {
+                        $visitDay[] = $this->connection->parameters[$index]['day'];
+                    }
+                }
+                if ($time !== null) {
+                    self::assertSame([$time['suggestedTableIds'], $time['free'] ? [$day] : []], [$tables, $visitDay], $startsAt);
+                } elseif ($minute % 15 === 0) {
+                    // Only quarter hours are listed, so nothing else is said about the other minutes.
+                    self::assertNotSame([$day], $visitDay, $startsAt . ' is missing');
+                }
+            }
+        }
+    }
+
+    /**
+     * @param list<bool> $values
+     *
+     * @return list<bool>
+     */
+    private static function sorted(array $values): array
+    {
+        sort($values);
+
+        return $values;
+    }
+
+    /**
+     * With the reservation of two at the first table from 17:00 to 21:00: what the list says is what
+     * the change does, without tables where it keeps its own, else with the suggested ones.
+     *
+     * @return iterable<string, array{string, bool, int}> state, big table there, people
+     */
+    public static function plannedChanges(): iterable
+    {
+        yield 'as many people' => [ReservationStates::CONFIRMED, false, 2];
+        yield 'more people than seats' => [ReservationStates::CONFIRMED, false, 5];
+        yield 'more people than seats, a big table' => [ReservationStates::CONFIRMED, true, 5];
+        yield 'fewer people' => [ReservationStates::CONFIRMED, false, 1];
+        yield 'seated' => [ReservationStates::SEATED, false, 3];
+        yield 'cancelled' => [ReservationStates::CANCELLED, false, 2];
+        yield 'missed' => [ReservationStates::NO_SHOW, false, 2];
+    }
+
+    #[DataProvider('plannedChanges')]
+    public function testFreeTimesAndChangesNeverDisagree(string $state, bool $isBigTableThere, int $people): void
+    {
+        $this->openOnSaturday();
+        $this->state = $state;
+        $this->isBigTableThere = $isBigTableThere;
+        $this->startsAt = '2027-01-02 16:07:00.000';
+        $this->uses = [
+            self::use(self::TABLE_1, 'confirmed', '2027-01-02 20:00:00.000', '2027-01-02 21:00:00.000'),
+            self::use(self::TABLE_2, 'confirmed', '2027-01-02 20:30:00.000', '2027-01-02 22:00:00.000'),
+        ];
+        $answer = self::json($this->route->freeTimes(self::CHANNEL, new Request(['day' => '2027-01-02', 'reservationId' => self::ID, 'people' => (string) $people]), $this->context));
+        $times = array_column($answer['times'], null, 'startsAt');
+
+        $open = \in_array($state, ReservationStates::BLOCKING, true);
+        self::assertSame($open, isset($times['2027-01-02T17:07:00+01:00']));
+        if ($state !== ReservationStates::CONFIRMED) {
+            self::assertCount($open ? 1 : 0, $times);
+        }
+        $day = new \DateTimeImmutable('2027-01-02T00:07:00+01:00');
+        for ($minute = 0; $minute < 24 * 60; ++$minute) {
+            $startsAt = $day->modify('+' . $minute . ' minutes')->format(\DATE_ATOM);
+            $time = $times[$startsAt] ?? null;
+            if ($time === null && $minute % 15 !== 8) {
+                continue;
+            }
+            $change = ['people' => $people, 'startsAt' => $startsAt];
+            $keeps = $this->change($change)->getStatusCode();
+            self::assertSame($time['keepsTables'] ?? false, $keeps === 200, $startsAt);
+            if ($time !== null && $time['suggestedTableIds'] !== []) {
+                self::assertSame(200, $this->change([...$change, 'tableIds' => $time['suggestedTableIds']])->getStatusCode(), $startsAt);
+            }
+            self::assertSame($time !== null && ($time['keepsTables'] || $time['suggestedTableIds'] !== []), $time['free'] ?? false, $startsAt);
+        }
+    }
+
+    public function testFreeTimesTakeAFixedNumberOfQueries(): void
+    {
+        $this->openOnSaturday();
+        $queries = function (array $query): int {
+            $before = \count($this->connection->statements);
+            $times = self::json($this->route->freeTimes(self::CHANNEL, new Request(['day' => '2027-01-02', ...$query]), $this->context))['times'];
+            self::assertGreaterThan(20, \count($times));
+
+            return \count($this->connection->statements) - $before;
+        };
+
+        // Branch, time zone, settings, tables, uses; the two for hours and holidays go to the DAL.
+        self::assertSame(5, $queries(['people' => '2']));
+        $this->uses = array_fill(0, 60, self::use(self::TABLE_1, 'confirmed', '2027-01-02 19:00:00.000', '2027-01-02 21:00:00.000'));
+        self::assertSame(5, $queries(['people' => '8']));
+        // And the reservation with its tables and its last change.
+        self::assertSame(8, $queries(['reservationId' => self::ID]));
+    }
+
+    /**
+     * @return iterable<string, array{array<string, string>, string}>
+     */
+    public static function wrongQueries(): iterable
+    {
+        yield 'no day' => [['people' => '2'], 'day'];
+        yield 'day that does not exist' => [['day' => '2027-02-30', 'people' => '2'], 'day'];
+        yield 'no people' => [['day' => '2027-01-02'], 'people'];
+        yield 'nobody' => [['day' => '2027-01-02', 'people' => '0'], 'people'];
+        yield 'no id' => [['day' => '2027-01-02', 'reservationId' => 'x'], 'reservationId'];
+        yield 'unknown field' => [['day' => '2027-01-02', 'people' => '2', 'until' => '2027-01-03'], '*'];
+    }
+
+    /**
+     * @param array<string, string> $query
+     */
+    #[DataProvider('wrongQueries')]
+    public function testWrongFreeTimesNameTheField(array $query, string $field): void
+    {
+        $response = $this->route->freeTimes(self::CHANNEL, new Request($query), $this->context);
+
+        self::assertSame([400, 'SHOPBITE__RESERVATION_INVALID', $field], [...self::seen($response), self::json($response)['errors'][0]['meta']['field'] ?? null]);
+    }
+
+    public function testAWalkInIsSeatedInOneTransaction(): void
+    {
+        $this->openOnSaturday();
+        $this->now = '2027-01-02T18:00:42Z';
+        $this->openTheBook();
+        $this->stateMachine->expects($this->once())->method('transition')->willReturnCallback(function (Transition $transition): StateMachineStateCollection {
+            self::assertSame('seat', $transition->getTransitionName());
+            self::assertNotContains('COMMIT', $this->connection->statements);
+
+            return new StateMachineStateCollection();
+        });
+
+        self::assertSame(201, $this->walkIn(['until' => '2027-01-02T18:45:00Z', 'tableIds' => [self::TABLE_2]])->getStatusCode());
+        $order = array_map($this->connection->position(...), ['BEGIN', 'FOR UPDATE', 'attempt_id = :attempt', 'AS table_id', 'INSERT INTO shopbite_reservation (', 'INSERT INTO shopbite_reservation_table_assignment', 'COMMIT']);
+        self::assertNotContains(null, $order);
+        $sorted = $order;
+        sort($sorted);
+        self::assertSame($sorted, $order);
+        self::assertSame($order[0] + 1, $order[1]);
+        $inserted = $this->connection->parameters[$order[4]];
+        self::assertSame(['2027-01-02 18:00:00.000', '2027-01-02 18:45:00.000', '', null], [$inserted['startsAt'], $inserted['endsAt'], $inserted['name'], $inserted['phone']]);
+        self::assertSame(hex2bin(self::TABLE_2), $this->connection->parameters[$order[5]]['table']);
+    }
+
+    public function testAnEntryIsNotSeated(): void
+    {
+        $this->openOnSaturday();
+        $this->stateMachine->expects($this->never())->method('transition');
+
+        self::assertSame(201, $this->call('enter')->getStatusCode());
+    }
+
+    /**
+     * Both tables: guests of a confirmed reservation come at 19:30, an hour and a half before 21:00.
+     *
+     * @return iterable<string, array{array<string, mixed>, array{int, ?string}}>
+     */
+    public static function walkIns(): iterable
+    {
+        $invalid = [400, 'SHOPBITE__RESERVATION_INVALID'];
+        yield 'the next guests come before the planned end' => [['tableIds' => [self::TABLE_1]], [409, 'SHOPBITE__RESERVATION_TABLE_TAKEN']];
+        yield 'any table' => [[], [409, 'SHOPBITE__RESERVATION_NO_TABLE']];
+        yield 'until they come' => [['tableIds' => [self::TABLE_1], 'until' => '2027-01-02T18:30:00Z'], [201, null]];
+        yield 'any table until they come' => [['until' => '2027-01-02T18:30:00Z'], [201, null]];
+        yield 'a minute longer' => [['tableIds' => [self::TABLE_1], 'until' => '2027-01-02T18:31:00Z'], [409, 'SHOPBITE__RESERVATION_TABLE_TAKEN']];
+        yield 'arrives after until' => [['until' => '2027-01-02T17:59:00Z'], [400, 'SHOPBITE__RESERVATION_OVER']];
+        yield 'until now' => [['until' => '2027-01-02T18:00:00Z'], [400, 'SHOPBITE__RESERVATION_OVER']];
+        yield 'longer than any visit' => [['until' => '2027-01-03T06:01:00Z'], $invalid];
+        yield 'nobody' => [['people' => 0], $invalid];
+        yield 'long name' => [['name' => str_repeat('x', 101)], $invalid];
+        yield 'an entry sent as a walk-in' => [['startsAt' => '2027-01-02T18:00:00Z'], $invalid];
+        yield 'no attempt' => [['attemptId' => null], $invalid];
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     * @param array{int, ?string}  $expected
+     */
+    #[DataProvider('walkIns')]
+    public function testWalkIn(array $body, array $expected): void
+    {
+        $this->openOnSaturday();
+        $this->uses = [
+            self::use(self::TABLE_1, 'confirmed', '2027-01-02 18:30:00.000', '2027-01-02 20:00:00.000'),
+            self::use(self::TABLE_2, 'confirmed', '2027-01-02 18:30:00.000', '2027-01-02 20:00:00.000'),
+        ];
+
+        self::assertSame($expected, self::seen($this->walkIn($body)));
+        if ($expected[0] !== 201) {
+            self::assertSame([], $this->writes());
+        }
+    }
+
+    public function testWalkInsKeepTheOpeningHours(): void
+    {
+        self::assertSame([400, 'SHOPBITE__RESERVATION_CLOSED'], self::seen($this->walkIn()));
+        self::assertSame([], $this->writes());
+    }
+
+    public function testAWalkInSentAgainIsTheStoredOneWhateverHasHappened(): void
+    {
+        // They have left meanwhile, `until` has passed, it is closed and others have the table.
+        $this->attempt = self::ID;
+        $this->state = ReservationStates::SEATED;
+        $this->freedAt = '2027-01-02 17:30:00.000';
+        $this->uses = [self::use(self::TABLE_1, 'seated', '2027-01-02 17:30:00.000', '2027-01-02 20:00:00.000')];
+        $this->stateMachine->expects($this->never())->method('transition');
+        $response = $this->walkIn(['until' => '2027-01-02T17:00:00Z', 'tableIds' => [self::TABLE_1]]);
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame([self::ID, '2027-01-02T18:30:00+01:00'], [self::json($response)['id'], self::json($response)['freedAt']]);
+        self::assertSame([], $this->writes());
+    }
+
+    public function testRestoreGivesTheTableBackUnderTheLock(): void
+    {
+        $this->state = ReservationStates::CANCELLED;
+        // Its own table may be switched off.
+        $this->isActive = false;
+        $this->stateMachine->expects($this->once())->method('transition')->with(self::callback(static fn (Transition $transition): bool => $transition->getTransitionName() === 'restore'));
+
+        self::assertSame(200, $this->call('step', 'restore')->getStatusCode());
+        $order = array_map($this->connection->position(...), ['FOR UPDATE', 'AS table_id', 'INSERT INTO shopbite_reservation_table_assignment', 'UPDATE shopbite_reservation SET revision', 'COMMIT']);
+        self::assertNotContains(null, $order);
+        self::assertNull($this->connection->parameters[$order[3]]['cancelled_at']);
+        self::assertArrayHasKey('cancelled_at', $this->connection->parameters[$order[3]]);
+        // The state machine writes this one.
+        self::assertNull($this->connection->position('INSERT INTO state_machine_history'));
+    }
+
+    public function testResumeTakesTheTableAgainAndIsInTheHistory(): void
+    {
+        $this->state = ReservationStates::SEATED;
+        $this->freedAt = '2027-01-02 17:55:00.000';
+        $this->stateMachine->expects($this->never())->method('transition');
+
+        self::assertSame(200, $this->call('step', 'resume')->getStatusCode());
+        $order = array_map($this->connection->position(...), ['FOR UPDATE', 'AS table_id', 'INSERT INTO shopbite_reservation_table_assignment', 'UPDATE shopbite_reservation SET revision', 'INSERT INTO state_machine_history', 'COMMIT']);
+        self::assertNotContains(null, $order);
+        $sorted = $order;
+        sort($sorted);
+        self::assertSame($sorted, $order);
+        self::assertArrayHasKey('freed_at', $this->connection->parameters[$order[3]]);
+        self::assertNull($this->connection->parameters[$order[3]]['freed_at']);
+        self::assertSame(['resume', self::USER], [$this->connection->parameters[$order[4]]['step'], bin2hex($this->connection->parameters[$order[4]]['user'])]);
+    }
+
+    public function testFreeIsInTheHistory(): void
+    {
+        $this->state = ReservationStates::SEATED;
+
+        self::assertSame(200, $this->call('step', 'free')->getStatusCode());
+        $note = $this->connection->position('INSERT INTO state_machine_history');
+        self::assertNotNull($note);
+        self::assertSame('free', $this->connection->parameters[$note]['step']);
+    }
+
+    /**
+     * @return iterable<string, array{string, string, list<string>, array{int, ?string}}> step, end, tables it still has
+     */
+    public static function tapsTakenBack(): iterable
+    {
+        $end = '2027-01-02 20:00:00.000';
+        $taken = [409, 'SHOPBITE__RESERVATION_TABLE_TAKEN'];
+        yield 'restore, others have the table' => ['restore', $end, [self::TABLE_1], $taken];
+        yield 'restore, the table is deleted' => ['restore', $end, [], $taken];
+        yield 'restore after the planned end' => ['restore', '2027-01-02 17:30:00.000', [self::TABLE_1], [400, 'SHOPBITE__RESERVATION_OVER']];
+        yield 'resume, others have the table' => ['resume', $end, [self::TABLE_1], $taken];
+        yield 'resume, the table is deleted' => ['resume', $end, [], $taken];
+        yield 'resume after the planned end, others have the table' => ['resume', '2027-01-02 17:30:00.000', [self::TABLE_1], $taken];
+        yield 'resume after the planned end, the table is deleted' => ['resume', '2027-01-02 17:30:00.000', [], [200, null]];
+    }
+
+    /**
+     * @param list<string>        $ownTables
+     * @param array{int, ?string} $expected
+     */
+    #[DataProvider('tapsTakenBack')]
+    public function testTakingBackATap(string $step, string $endsAt, array $ownTables, array $expected): void
+    {
+        $this->state = $step === 'restore' ? ReservationStates::CANCELLED : ReservationStates::SEATED;
+        $this->freedAt = $step === 'restore' ? null : '2027-01-02 17:20:00.000';
+        $this->endsAt = $endsAt;
+        $this->ownTables = $ownTables;
+        $this->uses = [self::use(self::TABLE_1, 'seated', '2027-01-02 17:25:00.000', '2027-01-02 22:00:00.000')];
+        $response = $this->call('step', $step);
+
+        self::assertSame($expected, self::seen($response));
+        if ($expected[0] !== 200) {
+            self::assertSame([], $this->writes());
+        }
+        if ($expected[0] === 409) {
+            self::assertSame([self::TABLE_2], self::json($response)['errors'][0]['meta']['suggestedTableIds']);
+            self::assertSame(200, $this->route->step(self::CHANNEL, self::ID, $step, self::body(['revision' => 3, 'tableIds' => [self::TABLE_2]]), $this->context)->getStatusCode());
+        }
+    }
+
+    public function testTheDayOfTheVisitIsTheOneOfTheRestaurant(): void
+    {
+        // 23:30 UTC is half past midnight on the next day in Berlin.
+        $this->state = ReservationStates::SEATED;
+        $this->freedAt = '2027-01-02 19:00:00.000';
+        foreach (['2027-01-02T22:59:59Z' => [200, null], '2027-01-02T23:30:00Z' => [400, 'SHOPBITE__RESERVATION_OVER']] as $now => $expected) {
+            $this->now = $now;
+            $this->openTheBook();
+
+            self::assertSame($expected, self::seen($this->call('step', 'resume')));
+        }
+    }
+
+    public function testTheSettingsNameWhatIsNewOnlyWhileTheBookIsOn(): void
+    {
+        self::assertSame(['freeTimes', 'walkIn', 'restore', 'resume'], self::json($this->call('settings'))['features'] ?? null);
+        $this->mode = 'off';
+        self::assertSame(['reservations', 'durations', 'deleteAfterDays', 'deletion'], array_keys(self::json($this->call('settings'))));
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     */
+    private function walkIn(array $body = []): JsonResponse
+    {
+        return $this->route->walkIn(self::CHANNEL, self::body(['attemptId' => 'attempt-2', 'people' => 2, ...$body]), $this->context);
     }
 
     public function testFreeTablesForAStepNeedTheReservation(): void
@@ -631,6 +1057,8 @@ class ReservationRouteTest extends TestCase
             'days' => $this->route->days(self::CHANNEL, new Request(['day' => '2027-01-02']), $this->context),
             'freeTables' => $this->route->freeTables(self::CHANNEL, new Request(['reservationId' => self::ID]), $this->context),
             'enter' => $this->route->enter(self::CHANNEL, self::body(['attemptId' => 'attempt-1', 'people' => 2, 'startsAt' => '2027-01-02T20:00:00Z', 'name' => 'Anna Muster']), $this->context),
+            'freeTimes' => $this->route->freeTimes(self::CHANNEL, new Request(['day' => '2027-01-02', 'reservationId' => self::ID]), $this->context),
+            'walkIn' => $this->walkIn(),
             'cancel' => $this->call('step', 'cancel'),
             'step' => $this->route->step(self::CHANNEL, self::ID, $step, self::body(['revision' => 3]), $this->context),
             default => self::fail('No such route.'),
@@ -657,6 +1085,7 @@ class ReservationRouteTest extends TestCase
                 'last_deletion_at' => null,
                 'created_at' => '2027-01-01 00:00:00.000',
             ],
+            str_contains($sql, 'attempt_id = :attempt') => $this->attempt,
             str_contains($sql, 'AS table_id') => $this->uses,
             str_contains($sql, 'SELECT r.*') => [[
                 'id' => hex2bin(self::ID),
@@ -666,7 +1095,7 @@ class ReservationRouteTest extends TestCase
                 'day' => '2027-01-02',
                 'starts_at' => $this->startsAt,
                 'ends_at' => $this->endsAt,
-                'freed_at' => null,
+                'freed_at' => $this->freedAt,
                 'people' => (string) $this->people,
                 'name' => 'Anna Muster',
                 'phone' => '0456',
@@ -697,7 +1126,7 @@ class ReservationRouteTest extends TestCase
     private function nothing(BusinessHourCollection|HolidayCollection $collection): EntityRepository
     {
         $repository = $this->createStub(EntityRepository::class);
-        $repository->method('search')->willReturn(new EntitySearchResult('entity', 0, $collection, null, new Criteria(), Context::createDefaultContext()));
+        $repository->method('search')->willReturn(new EntitySearchResult($collection->first()?->getApiAlias() ?? 'entity', 0, $collection, null, new Criteria(), Context::createDefaultContext()));
 
         return $repository;
     }

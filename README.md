@@ -194,12 +194,14 @@ Admin API, all below `/api/_action/shopbite/reservations/{salesChannelId}`. Ids 
 | `PUT /tables` | `shopbite_reservation_setup:update` | replace them |
 | `GET ?day=YYYY-MM-DD` | `shopbite_reservation_desk:read` | the reservations of a day |
 | `GET /free-tables` | `shopbite_reservation_desk:read` | the free tables for a visit, the best one first |
+| `GET /free-times` | `shopbite_reservation_desk:read` | the times of a day with the tables that are free, for one number of people |
 | `POST /` (without the slash) | `shopbite_reservation_desk:update` | a new entry |
-| `POST /{id}/cancel`, `/seat`, `/no-show`, `/free`, `/move`, `/change` | `shopbite_reservation_desk:update` | a step of an entry |
+| `POST /walk-in` | `shopbite_reservation_desk:update` | guests without a reservation sit down now |
+| `POST /{id}/cancel`, `/seat`, `/no-show`, `/free`, `/move`, `/change`, `/restore`, `/resume` | `shopbite_reservation_desk:update` | a step of an entry |
 
 `ShopBite Personal` has the two `shopbite_reservation_desk` privileges, `ShopBite Management` also `shopbite_reservation_setup:update`. Neither role has a privilege on the entity `shopbite_reservation`, so Shopware's search, sync and state machine routes answer 403. Search and sync refuse it to administrators and integrations too. A user bound to branches gets 403 for every other sales channel.
 
-A plugin without this feature answers 404 without a `code` of the plugin. Ask `GET /settings` to find out whether the feature is there and switched on.
+A plugin without this feature answers 404 without a `code` of the plugin. Ask `GET /settings` to find out whether the feature is there and switched on, and its `features` for what came later: version 1.18.0 has no such field and answers `/free-times`, `/walk-in`, `/restore` and `/resume` with that 404.
 
 Moments in a request are ISO 8601 **with an offset** (else 400); seconds are cut off. Answers give them in the time zone of the restaurant (business time zone of the sales channel, Shopware 6.7.13+, else Europe/Berlin), e.g. `2027-01-02T19:00:00+01:00`. Bodies are JSON; an unknown field is a 400.
 
@@ -210,6 +212,7 @@ Moments in a request are ISO 8601 **with an offset** (else 400); seconds are cut
 ```json
 {
   "reservations": "book",
+  "features": ["freeTimes", "walkIn", "restore", "resume"],
   "durations": [
     {"upToPeople": 2, "minutes": 90},
     {"upToPeople": 4, "minutes": 120},
@@ -222,6 +225,7 @@ Moments in a request are ISO 8601 **with an offset** (else 400); seconds are cut
 ```
 
 - `reservations`: `off` (default) or `book` (the staff keeps the book). More values may follow; treat an unknown one as `book`.
+- `features`: what this version can do beyond the first one (1.18.0): `freeTimes`, `walkIn` and the steps `restore` and `resume`. Only while `reservations` is not `off`. More names may follow, ignore unknown ones.
 - `durations`: how long a visit takes by number of people, 1 to 10 steps with ascending `upToPeople`, the last one with `null` for everybody else; 15 to 720 minutes. A change counts for new entries, and for a reservation whose number of people is changed afterwards. The values above are the default.
 - `deleteAfterDays`: 1 to 365, default 30. See [Deletion](#deletion).
 - `deletion.lastRunAt`: when the deletion last ran for this sales channel, `null` when it never did. `deletion.overdue`: it has not run for two days, so Shopware's scheduled tasks do not work. Show a warning then.
@@ -288,8 +292,9 @@ Every answer about a reservation has this shape:
 - `day`: the day whose service the visit belongs to. 00:30 in Friday's 18:00–02:00 is Friday's.
 - `endsAt`: planned end, start plus the length of the visit.
 - `freedAt`: when the staff freed the table, only with `seated`.
+- `name`: empty for guests without a reservation who gave none.
 - `phone`, `note`: `null` when not given. `tables` can be empty for a past, cancelled or missed reservation whose table was deleted.
-- `stateChangedAt`, `stateChangedBy`: the last change of the state and the name of the user who made it, from Shopware's state machine history; `null` before the first change, and the name also for an integration.
+- `stateChangedAt`, `stateChangedBy`: the last change of the state and the name of the user who made it, from Shopware's state machine history; `null` before the first change, and the name also for an integration. `free` and `resume` keep the state, so they do not change these; the history has a row for them too.
 - `steps`: the steps that are possible now by state and time; tables and opening hours are checked with the step itself. Show buttons only for these.
 
 ### The reservations of a day
@@ -329,11 +334,38 @@ Every answer about a reservation has this shape:
 }
 ```
 
-`suggestedTableIds` is the smallest free table that fits: `people` lies between `minPeople` and `maxPeople`, fewest empty seats, then the order of the restaurant; one with `stillSeated` comes after all others that fit. It is empty when no single table fits. `freeTables` has the fitting ones first, the best at the top, then the others for a group that needs several. The answer reserves nothing.
+`suggestedTableIds` is the smallest free table that fits: `people` lies between `minPeople` and `maxPeople`, fewest empty seats, then the order of the restaurant; one with `stillSeated` comes after all others that fit. When no free table is large enough, it names several of one room, if they are enough together: the fewest tables, the largest first and the last one as small as possible, then the fewest empty seats, then the order of the restaurant; again without `stillSeated` if possible. Whether they can be put together is up to the staff. It is empty when nothing fits. `freeTables` has the fitting ones first, the best at the top, then the others for a group that needs several. `fits` speaks of the single table. The answer reserves nothing.
 
 `stillSeated` is the id of a reservation whose guests are past their planned end and not freed yet, else `null`. It is set when the visit begins less than three hours after that planned end. The table counts as free, because a forgotten `free` must not lose it for the night: show the mark and let the staff look.
 
 A time that an entry would be refused for is refused here with the same error. With `reservationId` and the time the reservation has, a `confirmed` or `seated` one is answered with 200 also after its planned end: what counts then is which tables are free at this moment.
+
+### Free times
+
+`GET /free-times?day=2027-01-02&people=5` answers for a whole day what an entry without `tableIds` would get. For a change of an existing one add `reservationId`; `people` may be left out then.
+
+```json
+{
+  "timeZone": "Europe/Berlin",
+  "day": "2027-01-02",
+  "holiday": false,
+  "services": [{"opensAt": "2027-01-02T17:00:00+01:00", "closesAt": "2027-01-02T22:00:00+01:00"}],
+  "people": 5,
+  "times": [
+    {"startsAt": "2027-01-02T19:00:00+01:00", "endsAt": "2027-01-02T21:30:00+01:00", "free": true, "suggestedTableIds": ["1a2b3c4d5e6f4a7b8c9d0e1f2a3b4c5d"], "stillSeated": false},
+    {"startsAt": "2027-01-02T19:15:00+01:00", "endsAt": "2027-01-02T21:45:00+01:00", "free": false, "suggestedTableIds": [], "stillSeated": false}
+  ]
+}
+```
+
+- `day`, `holiday` and `services` as in [the reservations of a day](#the-reservations-of-a-day).
+- `times`: each opening and every quarter hour of the clock until before closing, in order. A time after midnight is in the list of the day whose service it belongs to. When the clock is set back, 02:00 to 02:45 come twice with different offsets.
+- A time that an entry would be refused for whatever the tables is missing: on a holiday, when the visit would be over by now, more than 366 days ahead. A time that has passed is there while the visit would still last.
+- `free`: an entry without `tableIds` is accepted and gets `suggestedTableIds`. With `false` it is refused with 409 `SHOPBITE__RESERVATION_NO_TABLE`; the staff can still name free tables that do not fit, see `GET /free-tables`.
+- `stillSeated`: at one of the suggested tables guests may still sit past their planned end.
+- The answer reserves nothing.
+
+With `reservationId` it speaks of the step `change` with this `startsAt` and `people`. Each time has one more field, `keepsTables`: the change is accepted without `tableIds`, the reservation keeps its tables. `free` is then `keepsTables` or a suggestion; without `keepsTables` send the suggestion as `tableIds`. The start it has is always in the list of its day. Seated guests have only that one, and a reservation that cannot be changed has none.
 
 ### A new entry
 
@@ -363,6 +395,20 @@ A time that an entry would be refused for is refused here with the same error. W
 
 201 with the reservation. The same `attemptId` again stores nothing and answers 200 with the stored reservation **as it is now**, whatever else the body says; so make a new `attemptId` for another entry, and when the staff changes the form after an unanswered request, compare the answer with it.
 
+### Guests without a reservation
+
+`POST /walk-in` seats them at once:
+
+```json
+{"attemptId": "b1f7c1de-3f0c-4a55-9b57-0f8f0f1f2a3b", "people": 2, "tableIds": ["7f0f3c1d2e4b4a5c9d8e7f6a5b4c3d2e"], "name": "Anna Muster", "until": "2027-01-02T20:00:00+01:00"}
+```
+
+`attemptId`, `people` and `tableIds` as for an entry; both share the attempts. `name` is optional. `until` is an optional planned end, for a table that is reserved again soon: after now, at most 720 minutes ahead, and the start of the next reservation is possible. Without it the visit is as long as the settings say. The tables must be free from now to the planned end.
+
+201 with the reservation, `seated` and with `startsAt` now, to the minute. The same `attemptId` again answers 200 with the stored one as it is now, also after `until`. Now has to be within the opening hours, as for an entry; the errors are the same, and a request that arrives after `until` is a 400 `SHOPBITE__RESERVATION_OVER`.
+
+From then on it is a reservation like any other. Another number of people in a `change` sets the planned end by the settings, whatever `until` was. Seated by mistake: `no-show`, then `cancel`.
+
 ### Steps
 
 `POST /{id}/<step>` with the `revision` of the reservation the staff saw; the answer is 200 with the reservation:
@@ -375,6 +421,8 @@ A time that an entry would be refused for is refused here with the same error. W
 | `free` | `{"revision": 2}` | the guests have left, the table is free from now on |
 | `move` | `{"revision": 1, "startsAt"?: "...", "tableIds"?: [...]}` | at least one of both. Without `tableIds` the tables stay, and it is refused when one is taken at the new time. Seated guests can change the table at any time, also after the planned end. The length of the visit stays |
 | `change` | `{"revision": 1, "people"?: 5, "name"?: "...", "phone"?: "...", "note"?: "...", "startsAt"?: "...", "tableIds"?: [...]}` | at least one of them; what is left out stays. Limits of the texts as for a new entry; `null` or an empty text removes `phone` or `note`. See [Changing a reservation](#changing-a-reservation) |
+| `restore` | `{"revision": 2, "tableIds"?: [...]}` | takes back `cancel` |
+| `resume` | `{"revision": 3, "tableIds"?: [...]}` | takes back `free`: the same guests have the table again |
 
 | Step | `confirmed` | `seated` | `seated`, freed | `no_show` | `cancelled` |
 | --- | --- | --- | --- | --- | --- |
@@ -384,12 +432,16 @@ A time that an entry would be refused for is refused here with the same error. W
 | `free` | 409 | freed | same | 409 | 409 |
 | `move` | time and tables | tables only, a new time is 409 | 409 | 409 | 409 |
 | `change` | people, name, phone, note, time and tables | the same without the time, a new time is 409 | 409 | 409 | 409 |
+| `restore` | 409 | 409 | 409 | 409 | `confirmed`, if the tables are free; after the planned end 400 `SHOPBITE__RESERVATION_OVER` |
+| `resume` | 409 | same at the same tables or without `tableIds`, else 409 | not freed any more, if the tables are free from now on; after the day of the visit 400 `SHOPBITE__RESERVATION_OVER` | 409 | 409 |
 
 A step that has already happened answers 200 with the present reservation and changes nothing, so repeat it after a lost answer with the same body. When the reservation has changed since `revision` in another way, the step is refused with 409 `SHOPBITE__RESERVATION_CHANGED` and `meta.reservation`, the present one: show it and let the staff decide again.
 
 A `confirmed` reservation takes its tables from its start to its planned end, a `seated` one from the moment the guests sat down to its planned end or until it is freed. One that starts when another ends is possible. After the planned end nothing is taken any more, also when the guests stay: see `stillSeated`. A wrong tap on `seat` days ahead takes the table until it is taken back with `no-show`.
 
 What a reservation has it keeps: its own tables count as available to it when they are switched off.
+
+`restore` and `resume` give back the tables it had, or those in `tableIds`. When others have one now, or it was deleted, the answer is 409 `SHOPBITE__RESERVATION_TABLE_TAKEN` with the free tables; send the step again with some of them. The day of the visit ends at midnight, or with the planned end of a visit that runs past it. Everything else of the reservation is as it was.
 
 #### Changing a reservation
 
@@ -417,7 +469,7 @@ What a reservation has it keeps: its own tables count as available to it when th
 | 404 | `SHOPBITE__RESERVATION_NOT_FOUND` | unknown, of another sales channel, or past its deletion period |
 | 409 | `SHOPBITE__RESERVATIONS_OFF` | the setting is `off` |
 | 409 | `SHOPBITE__RESERVATION_TABLE_TAKEN` | a named table is taken, switched off (and not the reservation's own) or gone; `meta.tableIds` (these), `meta.suggestedTableIds`, `meta.freeTables` |
-| 409 | `SHOPBITE__RESERVATION_NO_TABLE` | no single free table fits; `meta.suggestedTableIds` (empty), `meta.freeTables`. With `change`: the present tables have too few seats for more people; `meta.suggestedTableIds` (the free table that fits, if there is one), `meta.freeTables` |
+| 409 | `SHOPBITE__RESERVATION_NO_TABLE` | no free table fits, nor several of one room together; `meta.suggestedTableIds` (empty), `meta.freeTables`. With `change`: the present tables have too few seats for more people; `meta.suggestedTableIds` (the free table that fits, or several together, if there are any), `meta.freeTables` |
 | 409 | `SHOPBITE__RESERVATION_CHANGED` | changed since the `revision`; `meta.reservation` |
 | 409 | `SHOPBITE__RESERVATION_STEP_NOT_POSSIBLE` | not in this state; `meta.reservation` |
 | 409 | `SHOPBITE__RESERVATION_NOT_STARTED` | `no-show` before the start; `meta.reservation` |

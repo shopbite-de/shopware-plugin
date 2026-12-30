@@ -16,6 +16,12 @@ namespace ShopBite\Reservation;
  * | free    | 409                          | freed           | same          | 409                        | 409       |
  * | move    | time and tables              | tables, not time | 409          | 409                        | 409       |
  * | change  | people, name, phone, note, time and tables | the same without time | 409 | 409         | 409       |
+ * | restore | 409                          | 409             | 409           | 409                        | confirmed, if tables are free; after the planned end over |
+ * | resume  | 409                          | same, at other tables 409 | seated and not freed, if tables are free; after the day of the visit over | 409 | 409 |
+ *
+ * Restore and resume take back a tap on "cancel" and "free". The day of the visit lasts to midnight,
+ * or to the planned end when that is later. After the planned end nobody needs the table of a
+ * cancelled visit any more, but guests whose table was freed by mistake may still sit there.
  *
  * The planned end refuses nothing else: guests who stay longer can still be moved, seated (the tap
  * was forgotten) or freed.
@@ -28,7 +34,7 @@ namespace ShopBite\Reservation;
  *
  * | # | the request                                                   | decision                     |
  * | - | ------------------------------------------------------------- | ---------------------------- |
- * | 1 | what it asks for is already so ("same" above; a move or change to what the reservation has; a no-show that took back "seated" and is sent again) | the present reservation, nothing is written |
+ * | 1 | what it asks for is already so ("same" above; a move or change to what the reservation has; a no-show that took back "seated", or a restore, sent again) | the present reservation, nothing is written |
  * | 2 | the revision is not the present one                           | 409 changed                  |
  * | 3 | else                                                          | the table above              |
  *
@@ -38,15 +44,23 @@ namespace ShopBite\Reservation;
  * - Late: a request that arrives after others have changed the reservation meets row 2, so it can
  *   never undo a newer step. The state alone would not show that (confirmed, seated, confirmed).
  * - Before the start nobody can be missing, but a wrong tap on "seat" can be taken back at any time.
- * - "Seated" is only undone while the table is not freed. After that the visit is over.
+ * - "Seated" is only undone while the table is not freed. After that the visit is over, unless it is
+ *   resumed.
+ * - A cancel that arrives late, after somebody has restored the reservation, meets row 2.
+ * - Deleted meanwhile (its deletion period is over): there is no reservation to decide about, 404.
+ * - Its table switched off meanwhile: it keeps it. Deleted meanwhile, or given to others: 409 with
+ *   the free tables, and nothing is written.
  *
- * What takes a table (a move, a change, a seat) is checked after this, in the same transaction
+ * What takes a table (a move, a change, a seat, a restore, a resume) is checked after this, in the same transaction
  * (ReservationBook, TableUse). possible() names no step that is refused for state or time here.
  *
  * Guests who ask online add the state `requested`, which blocks its tables until `holdUntil`.
  */
 final readonly class ReservationSteps
 {
+    /**
+     * @param \DateTimeImmutable $now in the time zone of the restaurant
+     */
     public static function decide(Reservation $reservation, StepRequest $request, \DateTimeImmutable $now): StepDecision
     {
         return match (true) {
@@ -58,6 +72,8 @@ final readonly class ReservationSteps
 
     /**
      * The steps that are possible now, for the buttons of the client.
+     *
+     * @param \DateTimeImmutable $now in the time zone of the restaurant
      *
      * @return list<string>
      */
@@ -88,6 +104,11 @@ final readonly class ReservationSteps
                     && $reservation->lastStep === Step::NoShow
                     && $request->revision === $reservation->revision - 1),
             Step::Free => $reservation->state === ReservationStates::SEATED && $reservation->freedAt !== null,
+            Step::Restore => $reservation->state === ReservationStates::CONFIRMED
+                && $reservation->lastStep === Step::Restore
+                && $request->revision === $reservation->revision - 1
+                && self::isAt($reservation, $request->tableIds),
+            Step::Resume => $reservation->state === ReservationStates::SEATED && $reservation->freedAt === null && self::isAt($reservation, $request->tableIds),
             Step::Move, Step::Change => \in_array($reservation->state, ReservationStates::BLOCKING, true)
                 && $reservation->freedAt === null
                 && !self::isNewTime($reservation, $request)
@@ -114,6 +135,12 @@ final readonly class ReservationSteps
             [Step::Free, ReservationStates::SEATED] => $freed ? StepDecision::NotPossible : StepDecision::Apply,
             [Step::Move, ReservationStates::SEATED],
             [Step::Change, ReservationStates::SEATED] => $freed || self::isNewTime($reservation, $request) ? StepDecision::NotPossible : StepDecision::Apply,
+            [Step::Restore, ReservationStates::CANCELLED] => $reservation->endsAt <= $now ? StepDecision::Over : StepDecision::Apply,
+            [Step::Resume, ReservationStates::SEATED] => match (true) {
+                !$freed => StepDecision::NotPossible,
+                $reservation->endsAt <= $now && $now->format('Y-m-d') > $reservation->day => StepDecision::Over,
+                default => StepDecision::Apply,
+            },
             default => StepDecision::NotPossible,
         };
     }

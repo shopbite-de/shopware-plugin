@@ -102,11 +102,7 @@ final readonly class ReservationRoute
     public function freeTables(string $salesChannelId, Request $request, Context $context): JsonResponse
     {
         return $this->answer($salesChannelId, $context, function (\DateTimeZone $timeZone) use ($salesChannelId, $request, $context): array {
-            $query = $request->query->all();
-            if (\is_string($query['people'] ?? null) && preg_match('/^\d{1,3}$/D', $query['people']) === 1) {
-                $query['people'] = (int) $query['people'];
-            }
-            $fields = new RequestFields($query, ['people', 'startsAt', 'reservationId', 'step']);
+            $fields = self::query($request, ['people', 'startsAt', 'reservationId', 'step']);
             $step = $fields->has('step') ? Step::from($fields->matching('step', '/^(seat|change)$/D', 'must be "seat" or "change".')) : null;
 
             return $this->book->freeTables(
@@ -122,21 +118,39 @@ final readonly class ReservationRoute
     }
 
     /** @psalm-suppress PossiblyUnusedMethod */
-    #[Route(path: '', name: 'enter', defaults: ['_acl' => [self::UPDATE_PRIVILEGE]], methods: ['POST'])]
-    public function enter(string $salesChannelId, Request $request, Context $context): JsonResponse
+    #[Route(path: '/free-times', name: 'free_times', defaults: ['_acl' => [self::READ_PRIVILEGE]], methods: ['GET'])]
+    public function freeTimes(string $salesChannelId, Request $request, Context $context): JsonResponse
     {
-        $isNew = false;
-        $response = $this->answer($salesChannelId, $context, function (\DateTimeZone $timeZone) use ($salesChannelId, $request, $context, &$isNew): array {
-            [$reservation, $isNew] = $this->book->enter($salesChannelId, $timeZone, Entry::fromBody($request->request->all()), $context);
+        return $this->answer($salesChannelId, $context, function (\DateTimeZone $timeZone) use ($salesChannelId, $request, $context): array {
+            $fields = self::query($request, ['day', 'people', 'reservationId']);
 
-            return $reservation;
+            return $this->book->freeTimes(
+                $salesChannelId,
+                $timeZone,
+                self::day($fields, 'day'),
+                $fields->has('people') ? $fields->int('people', 1, ReservationSettings::MAX_PEOPLE) : null,
+                $fields->has('reservationId') ? $fields->id('reservationId') : null,
+                $context,
+            );
         });
-
-        return $isNew ? $response->setStatusCode(Response::HTTP_CREATED) : $response;
     }
 
     /** @psalm-suppress PossiblyUnusedMethod */
-    #[Route(path: '/{id}/{step}', name: 'step', requirements: ['step' => 'cancel|seat|no-show|free|move|change'], defaults: ['_acl' => [self::UPDATE_PRIVILEGE]], methods: ['POST'])]
+    #[Route(path: '', name: 'enter', defaults: ['_acl' => [self::UPDATE_PRIVILEGE]], methods: ['POST'])]
+    public function enter(string $salesChannelId, Request $request, Context $context): JsonResponse
+    {
+        return $this->created($salesChannelId, $context, fn (\DateTimeZone $timeZone): array => $this->book->enter($salesChannelId, $timeZone, Entry::fromBody($request->request->all()), $context));
+    }
+
+    /** @psalm-suppress PossiblyUnusedMethod */
+    #[Route(path: '/walk-in', name: 'walk_in', defaults: ['_acl' => [self::UPDATE_PRIVILEGE]], methods: ['POST'])]
+    public function walkIn(string $salesChannelId, Request $request, Context $context): JsonResponse
+    {
+        return $this->created($salesChannelId, $context, fn (\DateTimeZone $timeZone): array => $this->book->walkIn($salesChannelId, $timeZone, $request->request->all(), $context));
+    }
+
+    /** @psalm-suppress PossiblyUnusedMethod */
+    #[Route(path: '/{id}/{step}', name: 'step', requirements: ['step' => 'cancel|seat|no-show|free|move|change|restore|resume'], defaults: ['_acl' => [self::UPDATE_PRIVILEGE]], methods: ['POST'])]
     public function step(string $salesChannelId, string $id, string $step, Request $request, Context $context): JsonResponse
     {
         return $this->answer($salesChannelId, $context, fn (\DateTimeZone $timeZone): array => $this->book->step(
@@ -156,7 +170,7 @@ final readonly class ReservationRoute
         $fields = new RequestFields($body, match ($step) {
             Step::Move => ['revision', 'startsAt', 'tableIds'],
             Step::Change => ['revision', 'people', 'name', 'phone', 'note', 'startsAt', 'tableIds'],
-            Step::Seat => ['revision', 'tableIds'],
+            Step::Seat, Step::Restore, Step::Resume => ['revision', 'tableIds'],
             default => ['revision'],
         });
         $request = new StepRequest(
@@ -198,12 +212,44 @@ final readonly class ReservationRoute
         return $details;
     }
 
+    /**
+     * A query string has no numbers.
+     *
+     * @param list<string> $allowed
+     */
+    private static function query(Request $request, array $allowed): RequestFields
+    {
+        $query = $request->query->all();
+        if (\is_string($query['people'] ?? null) && preg_match('/^\d{1,3}$/D', $query['people']) === 1) {
+            $query['people'] = (int) $query['people'];
+        }
+
+        return new RequestFields($query, $allowed);
+    }
+
     private static function day(RequestFields $fields, string $field): string
     {
         $day = $fields->matching($field, '/^2\d{3}-\d{2}-\d{2}$/D', 'must be a day like 2027-01-02.');
         [$year, $month, $date] = array_map(\intval(...), explode('-', $day));
 
         return checkdate($month, $date, $year) ? $day : throw $fields->invalid($field, 'must be a day like 2027-01-02.');
+    }
+
+    /**
+     * 201 when this request made the reservation, 200 when an earlier one did.
+     *
+     * @param callable(\DateTimeZone): array{array<string, mixed>, bool} $work
+     */
+    private function created(string $salesChannelId, Context $context, callable $work): JsonResponse
+    {
+        $isNew = false;
+        $response = $this->answer($salesChannelId, $context, function (\DateTimeZone $timeZone) use ($work, &$isNew): array {
+            [$reservation, $isNew] = $work($timeZone);
+
+            return $reservation;
+        });
+
+        return $isNew ? $response->setStatusCode(Response::HTTP_CREATED) : $response;
     }
 
     /**

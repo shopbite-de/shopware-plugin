@@ -53,6 +53,8 @@ class ReservationStepsTest extends TestCase
             'free' => [$no, $apply, $same, $no, $no],
             'move' => [$apply, $no, $no, $no, $no],
             'change' => [$apply, $apply, $no, $no, $no],
+            'restore' => [$no, $no, $no, $no, $apply],
+            'resume' => [$no, $same, $apply, $no, $no],
         ];
         foreach ($table as $step => $cells) {
             foreach (['confirmed', 'seated', 'freed', 'no_show', 'cancelled'] as $index => $column) {
@@ -194,6 +196,9 @@ class ReservationStepsTest extends TestCase
         yield 'move to a table' => [self::reservation('confirmed', Step::Move, ['b']), self::move(tables: ['b'], revision: $seen)];
         yield 'change' => [self::reservation('confirmed', Step::Change, ['b']), self::change(['people' => 4, 'phone' => '0123'], self::START, ['b'], $seen)];
         yield 'change of seated guests' => [self::reservation('seated', Step::Change), self::change(['note' => null], revision: $seen)];
+        yield 'restore' => [self::reservation('confirmed', Step::Restore), new StepRequest(Step::Restore, $seen)];
+        yield 'restore at other tables' => [self::reservation('confirmed', Step::Restore, ['b']), new StepRequest(Step::Restore, $seen, null, ['b'])];
+        yield 'resume' => [self::reservation('seated', Step::Resume), new StepRequest(Step::Resume, $seen)];
         yield 'move of seated guests' => [self::reservation('seated', Step::Move, ['b']), self::move(tables: ['b'], revision: $seen)];
     }
 
@@ -220,6 +225,13 @@ class ReservationStepsTest extends TestCase
         yield 'two people change different things' => [self::reservation('confirmed', Step::Change), self::change(['name' => 'Anna Beispiel'], revision: 4)];
         yield 'change arrives after they have left' => [self::reservation('freed', Step::Free), self::change(['people' => 4], revision: 4)];
         yield 'free, but seated was taken back' => [self::reservation('confirmed', Step::NoShow), new StepRequest(Step::Free, 4)];
+        yield 'cancel arrives after the restore' => [self::reservation('confirmed', Step::Restore), new StepRequest(Step::Cancel, 3)];
+        yield 'free arrives after the resume' => [self::reservation('seated', Step::Resume), new StepRequest(Step::Free, 3)];
+        yield 'restore arrives after another cancel' => [self::reservation('confirmed', Step::Restore), new StepRequest(Step::Restore, 2)];
+        yield 'restore arrives after a move' => [self::reservation('confirmed', Step::Move), new StepRequest(Step::Restore, 3)];
+        yield 'two people restore at different tables' => [self::reservation('confirmed', Step::Restore, ['b']), new StepRequest(Step::Restore, 4, null, ['c'])];
+        yield 'resume, but freed again' => [self::reservation('freed', Step::Free), new StepRequest(Step::Resume, 3)];
+        yield 'two people resume at different tables' => [self::reservation('seated', Step::Resume, ['b']), new StepRequest(Step::Resume, 4, null, ['c'])];
         yield 'a revision from the future' => [self::reservation('confirmed'), new StepRequest(Step::Cancel, 6)];
     }
 
@@ -252,12 +264,34 @@ class ReservationStepsTest extends TestCase
         yield 'confirmed, before' => ['confirmed', self::BEFORE, ['cancel', 'seat', 'move', 'change']];
         yield 'confirmed, from the start on' => ['confirmed', self::DURING, ['cancel', 'seat', 'no-show', 'move', 'change']];
         yield 'seated' => ['seated', self::DURING, ['no-show', 'free', 'move', 'change']];
-        yield 'freed' => ['freed', self::DURING, []];
+        yield 'freed' => ['freed', self::DURING, ['resume']];
+        yield 'freed, after the planned end' => ['freed', self::AFTER, ['resume']];
+        yield 'freed, last second of the day' => ['freed', '2027-01-02T23:59:59+01:00', ['resume']];
+        yield 'freed, the day after' => ['freed', '2027-01-03T00:00:00+01:00', []];
         yield 'no-show' => ['no_show', self::DURING, ['seat']];
-        yield 'cancelled' => ['cancelled', self::DURING, []];
+        yield 'cancelled, days before' => ['cancelled', '2026-12-24T12:00:00+01:00', ['restore']];
+        yield 'cancelled' => ['cancelled', self::DURING, ['restore']];
+        yield 'cancelled, after the planned end' => ['cancelled', self::AFTER, []];
         yield 'confirmed, after the planned end' => ['confirmed', self::AFTER, ['cancel', 'seat', 'no-show', 'move', 'change']];
         yield 'seated, after the planned end' => ['seated', self::AFTER, ['no-show', 'free', 'move', 'change']];
         yield 'no-show, after the planned end' => ['no_show', self::AFTER, []];
+    }
+
+    public function testAVisitPastMidnightIsResumedUntilItsPlannedEnd(): void
+    {
+        $reservation = self::reservation('freed', Step::Free, start: '2027-01-02T23:30:00+01:00');
+        $resume = new StepRequest(Step::Resume, self::PRESENT);
+
+        self::assertSame(StepDecision::Apply, $this->decide($reservation, $resume, '2027-01-03T01:29:59+01:00'));
+        self::assertSame(StepDecision::Over, $this->decide($reservation, $resume, '2027-01-03T01:30:00+01:00'));
+    }
+
+    public function testATapIsTakenBackOnlyByTheOneWhoSawIt(): void
+    {
+        foreach (['cancelled' => Step::Restore, 'freed' => Step::Resume] as $column => $step) {
+            self::assertSame(StepDecision::Changed, $this->decide(self::reservation($column), new StepRequest($step, self::PRESENT - 1)));
+            self::assertSame(StepDecision::Apply, $this->decide(self::reservation($column), new StepRequest($step, self::PRESENT, null, ['b'])));
+        }
     }
 
     private function decide(Reservation $reservation, StepRequest $request, string $now = self::DURING): StepDecision
@@ -285,9 +319,9 @@ class ReservationStepsTest extends TestCase
     /**
      * @param list<string> $tables
      */
-    private static function reservation(string $column, ?Step $lastStep = null, array $tables = ['a']): Reservation
+    private static function reservation(string $column, ?Step $lastStep = null, array $tables = ['a'], string $start = self::START): Reservation
     {
-        $start = new \DateTimeImmutable(self::START);
+        $start = new \DateTimeImmutable($start);
 
         return new Reservation(
             'id',
