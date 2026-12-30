@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace ShopBite\Reservation;
 
+use function Psl\Type\int;
+
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -30,6 +32,8 @@ final class ReservationRefused extends \RuntimeException
     public const string NOT_STARTED = 'SHOPBITE__RESERVATION_NOT_STARTED';
     public const string TABLE_IN_USE = 'SHOPBITE__RESERVATION_TABLE_IN_USE';
     public const string TABLES_CHANGED = 'SHOPBITE__RESERVATION_TABLES_CHANGED';
+    public const string NOT_AVAILABLE = 'SHOPBITE__RESERVATION_NOT_AVAILABLE';
+    public const string TOO_MANY = 'SHOPBITE__RESERVATION_TOO_MANY_REQUESTS';
     public const string BUSY = 'SHOPBITE__RESERVATION_BUSY';
 
     /** @var array<string, array{int, string}> status and detail */
@@ -50,6 +54,8 @@ final class ReservationRefused extends \RuntimeException
         self::NOT_STARTED => [Response::HTTP_CONFLICT, 'The visit has not begun yet.'],
         self::TABLE_IN_USE => [Response::HTTP_CONFLICT, 'A table with reservations to come cannot be deleted. Switch it off instead.'],
         self::TABLES_CHANGED => [Response::HTTP_CONFLICT, 'The tables have been changed meanwhile.'],
+        self::NOT_AVAILABLE => [Response::HTTP_CONFLICT, 'Guests cannot ask for this online, or not any more.'],
+        self::TOO_MANY => [Response::HTTP_TOO_MANY_REQUESTS, 'Too many requests by this client.'],
         self::BUSY => [Response::HTTP_SERVICE_UNAVAILABLE, 'The reservation book is busy. Send the same request again.'],
     ];
 
@@ -67,6 +73,14 @@ final class ReservationRefused extends \RuntimeException
         return new self(self::INVALID, ['field' => $field], $field . ' ' . $rule);
     }
 
+    /**
+     * With the seconds after which the client may try again.
+     */
+    public static function tooMany(int $retryAfter): self
+    {
+        return new self(self::TOO_MANY, ['retryAfter' => $retryAfter]);
+    }
+
     public function toResponse(): JsonResponse
     {
         $status = self::ANSWERS[$this->errorCode][0];
@@ -76,6 +90,6 @@ final class ReservationRefused extends \RuntimeException
             'code' => $this->errorCode,
             'detail' => $this->getMessage(),
             'meta' => (object) $this->meta,
-        ]]], $status);
+        ]]], $status, isset($this->meta['retryAfter']) ? ['Retry-After' => (string) int()->coerce($this->meta['retryAfter'])] : []);
     }
 }

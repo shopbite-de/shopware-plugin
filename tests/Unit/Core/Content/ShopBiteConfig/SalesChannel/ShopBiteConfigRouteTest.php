@@ -17,6 +17,7 @@ use ShopBite\Fulfillment\ShippingMethodFulfillment;
 use ShopBite\Fulfillment\ShippingMethodLeadTimes;
 use ShopBite\Settings\RestaurantSettings;
 use ShopBite\Tests\Unit\Fulfillment\ShippingMethodLeadTimesTest;
+use ShopBite\Tests\Unit\Reservation\GuestDeskFixture;
 use Shopware\Core\Checkout\Shipping\ShippingMethodCollection;
 use Shopware\Core\Framework\Context;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityRepository;
@@ -35,11 +36,13 @@ use Shopware\Core\System\SystemConfig\SystemConfigService;
 #[AllowMockObjectsWithoutExpectations]
 class ShopBiteConfigRouteTest extends TestCase
 {
+    use GuestDeskFixture;
+
     private const string NAVIGATION = '211cf9b2d1725130a517bbadf753a43c';
 
     public function testLoad(): void
     {
-        $config = $this->load('sales-channel-id', [
+        $config = $this->load('0190000000007000800000000000b001', [
             'isCheckoutEnabled' => true,
             'addressStreet' => 'Hauptstraße 1',
             'addressPostalCode' => '01067',
@@ -64,7 +67,7 @@ class ShopBiteConfigRouteTest extends TestCase
                 $this->callback(static function (Criteria $criteria): bool {
                     foreach ($criteria->getFilters() as $filter) {
                         if ($filter instanceof EqualsFilter && $filter->getField() === 'salesChannels.id') {
-                            return $filter->getValue() === 'sales-channel-id';
+                            return $filter->getValue() === '0190000000007000800000000000b001';
                         }
                     }
 
@@ -74,7 +77,7 @@ class ShopBiteConfigRouteTest extends TestCase
             )
             ->willReturn(ShippingMethodLeadTimesTest::searchResult(ShippingMethodLeadTimesTest::methods()));
 
-        $config = $this->load('sales-channel-id', ['isCheckoutEnabled' => true], new ShippingMethodLeadTimes($repository, $this->createStub(EntityRepository::class), $this->createStub(Connection::class), new MinuteDeliveryTimes($this->createStub(Connection::class))));
+        $config = $this->load('0190000000007000800000000000b001', ['isCheckoutEnabled' => true], new ShippingMethodLeadTimes($repository, $this->createStub(EntityRepository::class), $this->createStub(Connection::class), new MinuteDeliveryTimes($this->createStub(Connection::class))));
 
         $this->assertSame([
             ['id' => ShippingMethodLeadTimesTest::DELIVERY, 'fulfillment' => 'delivery', 'leadTimeMinutes' => 45],
@@ -86,25 +89,25 @@ class ShopBiteConfigRouteTest extends TestCase
     public function testMenuCategoryComesFromTheConfigElseTheNavigation(): void
     {
         $menu = '018dadb399837af3aa669c8fff4f4d6c';
-        $this->assertSame($menu, $this->load('sales-channel-id', ['isCheckoutEnabled' => true, 'menuCategoryId' => $menu])->menuCategoryId);
-        $this->assertSame(self::NAVIGATION, $this->load('sales-channel-id', ['isCheckoutEnabled' => true])->menuCategoryId);
+        $this->assertSame($menu, $this->load('0190000000007000800000000000b001', ['isCheckoutEnabled' => true, 'menuCategoryId' => $menu])->menuCategoryId);
+        $this->assertSame(self::NAVIGATION, $this->load('0190000000007000800000000000b001', ['isCheckoutEnabled' => true])->menuCategoryId);
     }
 
     public function testPreorderDaysAreOffByDefault(): void
     {
-        $this->assertSame(0, $this->load('sales-channel-id', [])->jsonSerialize()['preorderDays']);
-        $this->assertSame(7, $this->load('sales-channel-id', ['preorderDays' => 7])->jsonSerialize()['preorderDays']);
+        $this->assertSame(0, $this->load('0190000000007000800000000000b001', [])->jsonSerialize()['preorderDays']);
+        $this->assertSame(7, $this->load('0190000000007000800000000000b001', ['preorderDays' => 7])->jsonSerialize()['preorderDays']);
     }
 
     public function testUnsetSwitchMeansOpenLikeInTheOrderCheck(): void
     {
-        $this->assertTrue($this->load('sales-channel-id', [])->isCheckoutEnabled);
-        $this->assertFalse($this->load('sales-channel-id', ['isCheckoutEnabled' => 'false'])->isCheckoutEnabled);
+        $this->assertTrue($this->load('0190000000007000800000000000b001', [])->isCheckoutEnabled);
+        $this->assertFalse($this->load('0190000000007000800000000000b001', ['isCheckoutEnabled' => 'false'])->isCheckoutEnabled);
     }
 
     public function testLoadReturnsNullForUnsetContactDetails(): void
     {
-        $config = $this->load('sales-channel-id', [
+        $config = $this->load('0190000000007000800000000000b001', [
             'isCheckoutEnabled' => false,
         ]);
 
@@ -118,7 +121,7 @@ class ShopBiteConfigRouteTest extends TestCase
 
     public function testLoadTrimsContactDetailsAndTreatsBlankAsNull(): void
     {
-        $config = $this->load('sales-channel-id', [
+        $config = $this->load('0190000000007000800000000000b001', [
             'isCheckoutEnabled' => true,
             'addressStreet' => '  Hauptstraße 1 ',
             'addressPostalCode' => '',
@@ -140,7 +143,7 @@ class ShopBiteConfigRouteTest extends TestCase
         $systemConfigService->expects($this->exactly(9))
             ->method('get')
             ->willReturnCallback(static function (string $key, ?string $salesChannelId): mixed {
-                static::assertSame('other-sales-channel-id', $salesChannelId);
+                static::assertSame('0190000000007000800000000000b002', $salesChannelId);
 
                 return match ($key) {
                     'ShopBitePlugin.config.isCheckoutEnabled' => true,
@@ -149,11 +152,18 @@ class ShopBiteConfigRouteTest extends TestCase
                 };
             });
 
-        $context = $this->context('other-sales-channel-id');
+        $context = $this->context('0190000000007000800000000000b002');
 
-        $config = new ShopBiteConfigRoute($systemConfigService, $this->leadTimes(), new RestaurantSettings($systemConfigService))->load($context)->getObject();
+        $config = new ShopBiteConfigRoute($systemConfigService, $this->leadTimes(), new RestaurantSettings($systemConfigService), $this->guestDesk())->load($context)->getObject();
 
         $this->assertSame('Hanau', $config->addressCity);
+    }
+
+    public function testNothingIsNewInTheAnswerUntilGuestsCanAskForTables(): void
+    {
+        self::assertArrayNotHasKey('reservations', $this->load('0190000000007000800000000000b001', [])->jsonSerialize());
+        $online = new ShopBiteConfigStruct(...[...array_filter(get_object_vars($this->load('0190000000007000800000000000b001', [])), static fn (string $name): bool => $name !== 'extensions', \ARRAY_FILTER_USE_KEY), 'reservations' => ['largestGroup' => 4, 'daysAhead' => 60]]);
+        self::assertSame(['largestGroup' => 4, 'daysAhead' => 60], $online->jsonSerialize()['reservations']);
     }
 
     /**
@@ -169,7 +179,7 @@ class ShopBiteConfigRouteTest extends TestCase
 
         $context = $this->context($salesChannelId);
 
-        return new ShopBiteConfigRoute($systemConfigService, $leadTimes ?? $this->leadTimes(), new RestaurantSettings($systemConfigService))->load($context)->getObject();
+        return new ShopBiteConfigRoute($systemConfigService, $leadTimes ?? $this->leadTimes(), new RestaurantSettings($systemConfigService), $this->guestDesk())->load($context)->getObject();
     }
 
     private function leadTimes(): ShippingMethodLeadTimes

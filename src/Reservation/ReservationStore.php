@@ -33,13 +33,19 @@ final readonly class ReservationStore
     /** MariaDB and MySQL, after a deadlock has ended the transaction with its savepoints. */
     private const int NO_SUCH_SAVEPOINT = 1305;
 
-    /** When a reservation counts as ended for its deletion. */
-    private const string ENDED = 'LEAST(r.ends_at, COALESCE(r.cancelled_at, r.ends_at))';
+    /**
+     * When a reservation counts as ended for its deletion: `cancelled_at` is also set when a request
+     * is declined, and a request nobody answered ended with its hold time.
+     */
+    private const string ENDED = 'LEAST(r.ends_at, COALESCE(r.cancelled_at, r.hold_until, r.ends_at))';
+
+    /** The states that take tables, a request only while its hold time runs. */
+    private const string TAKES_TABLES = 's.technical_name IN (:blocking) AND (s.technical_name <> :requested OR r.hold_until > :now)';
 
     /** Until when a reservation takes its tables. */
     private const string TAKEN_UNTIL = 'LEAST(r.ends_at, COALESCE(r.freed_at, r.ends_at))';
 
-    private const array IDS = ['ids' => ArrayParameterType::BINARY, 'blocking' => ArrayParameterType::STRING];
+    private const array IDS = ['ids' => ArrayParameterType::BINARY, 'states' => ArrayParameterType::STRING, 'blocking' => ArrayParameterType::STRING];
 
     /** @psalm-suppress PossiblyUnusedMethod Constructed by the container */
     public function __construct(private Connection $connection)
@@ -136,18 +142,18 @@ final readonly class ReservationStore
     {
         $this->connection->executeStatement(
             'UPDATE shopbite_reservation_settings
-             SET mode = :mode, durations = :durations, delete_after_days = :days, updated_at = :now
+             SET mode = :mode, durations = :durations, delete_after_days = :days' . self::assignments($settings->onlineColumns()) . ', updated_at = :now
              WHERE sales_channel_id = :channel',
-            ['channel' => Uuid::fromHexToBytes($salesChannelId), 'now' => self::stored($now), ...self::settingValues($settings)],
+            ['channel' => Uuid::fromHexToBytes($salesChannelId), 'now' => self::stored($now), ...self::settingValues($settings), ...$settings->onlineColumns()],
         );
     }
 
-    public function find(string $salesChannelId, string $id, \DateTimeImmutable $keptSince): ?Reservation
+    public function find(string $salesChannelId, string $id, \DateTimeImmutable $keptSince, \DateTimeImmutable $now): ?Reservation
     {
         return $this->reservations('r.sales_channel_id = :channel AND r.id = :id', [
             'channel' => Uuid::fromHexToBytes($salesChannelId),
             'id' => Uuid::fromHexToBytes($id),
-        ], $keptSince)[0] ?? null;
+        ], $keptSince, $now)[0] ?? null;
     }
 
     public function idOfAttempt(string $salesChannelId, string $attemptId): ?string
@@ -163,13 +169,74 @@ final readonly class ReservationStore
     /**
      * @return list<Reservation> by start
      */
-    public function ofDays(string $salesChannelId, string $from, string $until, \DateTimeImmutable $keptSince): array
+    public function ofDays(string $salesChannelId, string $from, string $until, \DateTimeImmutable $keptSince, \DateTimeImmutable $now): array
     {
         return $this->reservations('r.sales_channel_id = :channel AND r.day BETWEEN :from AND :until', [
             'channel' => Uuid::fromHexToBytes($salesChannelId),
             'from' => $from,
             'until' => $until,
-        ], $keptSince);
+        ], $keptSince, $now);
+    }
+
+    /**
+     * What guests have asked for and the staff can still answer: the requests, and those that
+     * expired before their visit begins. The requests come first, so the limit never cuts them off:
+     * there are at most GuestDesk::MAX_OPEN of them.
+     *
+     * @return list<Reservation> the one whose hold time ends last comes first
+     */
+    public function unanswered(string $salesChannelId, int $limit, \DateTimeImmutable $keptSince, \DateTimeImmutable $now): array
+    {
+        /** @var list<string> $ids binary */
+        $ids = $this->connection->fetchFirstColumn(
+            'SELECT r.id FROM shopbite_reservation r INNER JOIN state_machine_state s ON s.id = r.state_id
+             WHERE r.sales_channel_id = :channel AND r.hold_until IS NOT NULL AND r.starts_at > :now AND s.technical_name IN (:states)
+             ORDER BY r.hold_until DESC, r.id LIMIT ' . $limit,
+            ['channel' => Uuid::fromHexToBytes($salesChannelId), 'now' => self::stored($now), 'states' => [ReservationStates::REQUESTED, ReservationStates::EXPIRED]],
+            self::IDS,
+        );
+        if ($ids === []) {
+            return [];
+        }
+        $reservations = $this->reservations('r.id IN (:ids)', ['ids' => $ids], $keptSince, $now);
+        usort($reservations, static fn (Reservation $one, Reservation $other): int => $other->holdUntil <=> $one->holdUntil);
+
+        return $reservations;
+    }
+
+    /**
+     * The telephone numbers of all requests whose hold time runs.
+     *
+     * @return list<string>
+     */
+    public function phonesOfRequests(string $salesChannelId, \DateTimeImmutable $now): array
+    {
+        /** @var list<?string> $phones */
+        $phones = $this->connection->fetchFirstColumn(
+            'SELECT r.phone FROM shopbite_reservation r INNER JOIN state_machine_state s ON s.id = r.state_id
+             WHERE r.sales_channel_id = :channel AND r.hold_until > :now AND s.technical_name = :requested',
+            ['channel' => Uuid::fromHexToBytes($salesChannelId), 'now' => self::stored($now), 'requested' => ReservationStates::REQUESTED],
+        );
+
+        return array_map(\strval(...), $phones);
+    }
+
+    /**
+     * Requests whose hold time is over and that are still stored as requested.
+     *
+     * @return list<string>
+     */
+    public function idsToExpire(string $salesChannelId, \DateTimeImmutable $now, int $limit): array
+    {
+        /** @var list<string> $ids */
+        $ids = $this->connection->fetchFirstColumn(
+            'SELECT LOWER(HEX(r.id)) FROM shopbite_reservation r INNER JOIN state_machine_state s ON s.id = r.state_id
+             WHERE r.sales_channel_id = :channel AND r.hold_until <= :now AND s.technical_name = :requested
+             ORDER BY r.hold_until LIMIT ' . $limit,
+            ['channel' => Uuid::fromHexToBytes($salesChannelId), 'now' => self::stored($now), 'requested' => ReservationStates::REQUESTED],
+        );
+
+        return $ids;
     }
 
     /**
@@ -193,14 +260,14 @@ final readonly class ReservationStore
      *
      * @return list<TableUse>
      */
-    public function tableUses(string $salesChannelId, \DateTimeImmutable $from, \DateTimeImmutable $to, ?string $exceptId): array
+    public function tableUses(string $salesChannelId, \DateTimeImmutable $from, \DateTimeImmutable $to, ?string $exceptId, \DateTimeImmutable $now): array
     {
         $rows = $this->connection->fetchAllAssociative(
             'SELECT LOWER(HEX(a.table_id)) AS table_id, LOWER(HEX(r.id)) AS reservation_id, s.technical_name AS state, r.starts_at, r.ends_at, r.freed_at
              FROM shopbite_reservation r
              INNER JOIN state_machine_state s ON s.id = r.state_id
              INNER JOIN shopbite_reservation_table_assignment a ON a.reservation_id = r.id
-             WHERE r.sales_channel_id = :channel AND r.id <> :except AND s.technical_name IN (:blocking)
+             WHERE r.sales_channel_id = :channel AND r.id <> :except AND ' . self::TAKES_TABLES . '
                AND r.starts_at > :earliest AND (r.starts_at < :to OR s.technical_name = :seated)
              ORDER BY r.starts_at, r.id',
             [
@@ -208,6 +275,8 @@ final readonly class ReservationStore
                 'except' => $exceptId === null ? '' : Uuid::fromHexToBytes($exceptId),
                 'blocking' => ReservationStates::BLOCKING,
                 'seated' => ReservationStates::SEATED,
+                'requested' => ReservationStates::REQUESTED,
+                'now' => self::stored($now),
                 'to' => self::stored($to),
                 // No visit is longer: keeps the search to the index range around the moment.
                 'earliest' => self::stored($from->setTimestamp($from->getTimestamp() - 60 * ReservationSettings::MAX_MINUTES - 3600 * TableUse::OVERSTAY_HOURS)),
@@ -222,15 +291,19 @@ final readonly class ReservationStore
             self::required($row['starts_at']),
             self::required($row['ends_at']),
             self::moment($row['freed_at']),
+            $row['state'] === ReservationStates::REQUESTED,
         ), $rows);
     }
 
-    public function insert(string $salesChannelId, string $id, Entry $entry, string $day, \DateTimeImmutable $endsAt, \DateTimeImmutable $now): void
+    /**
+     * @param \DateTimeImmutable|null $holdUntil null = confirmed, else a request of a guest that holds its table until then
+     */
+    public function insert(string $salesChannelId, string $id, Entry $entry, string $day, \DateTimeImmutable $endsAt, \DateTimeImmutable $now, ?\DateTimeImmutable $holdUntil = null): void
     {
         $this->connection->executeStatement(
             'INSERT INTO shopbite_reservation
-                (id, sales_channel_id, state_id, attempt_id, revision, day, starts_at, ends_at, people, name, phone, note, created_at)
-             SELECT :id, :channel, s.id, :attempt, 1, :day, :startsAt, :endsAt, :people, :name, :phone, :note, :now
+                (id, sales_channel_id, state_id, attempt_id, revision, day, starts_at, ends_at, people, name, phone, note, is_online, hold_until, created_at)
+             SELECT :id, :channel, s.id, :attempt, 1, :day, :startsAt, :endsAt, :people, :name, :phone, :note, :isOnline, :holdUntil, :now
              FROM state_machine_state s
              INNER JOIN state_machine m ON m.id = s.state_machine_id
              WHERE m.technical_name = :machine AND s.technical_name = :state',
@@ -245,9 +318,11 @@ final readonly class ReservationStore
                 'name' => $entry->name,
                 'phone' => $entry->phone,
                 'note' => $entry->note,
+                'isOnline' => $holdUntil === null ? 0 : 1,
+                'holdUntil' => $holdUntil === null ? null : self::stored($holdUntil),
                 'now' => self::stored($now),
                 'machine' => ReservationStates::MACHINE,
-                'state' => ReservationStates::CONFIRMED,
+                'state' => $holdUntil === null ? ReservationStates::CONFIRMED : ReservationStates::REQUESTED,
             ],
         );
     }
@@ -255,16 +330,23 @@ final readonly class ReservationStore
     /**
      * Counts the revision up and notes the step; the state is written by the state machine.
      *
-     * @param array{day?: string, starts_at?: \DateTimeImmutable, ends_at?: \DateTimeImmutable, freed_at?: ?\DateTimeImmutable, cancelled_at?: ?\DateTimeImmutable, people?: int, name?: string, phone?: ?string, note?: ?string} $changes
+     * @param array{day?: string, starts_at?: \DateTimeImmutable, ends_at?: \DateTimeImmutable, freed_at?: ?\DateTimeImmutable, cancelled_at?: ?\DateTimeImmutable, cancelled_by?: ?string, hold_until?: ?\DateTimeImmutable, people?: int, name?: string, phone?: ?string, note?: ?string} $changes
      */
     public function update(string $id, Step $step, array $changes, \DateTimeImmutable $now): void
     {
         $values = array_map(static fn (int|string|\DateTimeImmutable|null $value): int|string|null => $value instanceof \DateTimeImmutable ? self::stored($value) : $value, $changes);
-        $assignments = implode('', array_map(static fn (string $column): string => \sprintf(', %1$s = :%1$s', $column), array_keys($values)));
         $this->connection->executeStatement(
-            'UPDATE shopbite_reservation SET revision = revision + 1, last_step = :step, updated_at = :now' . $assignments . ' WHERE id = :id',
+            'UPDATE shopbite_reservation SET revision = revision + 1, last_step = :step, updated_at = :now' . self::assignments($values) . ' WHERE id = :id',
             [...$values, 'step' => $step->value, 'now' => self::stored($now), 'id' => Uuid::fromHexToBytes($id)],
         );
+    }
+
+    /**
+     * @param array<string, mixed> $values
+     */
+    private static function assignments(array $values): string
+    {
+        return implode('', array_map(static fn (string $column): string => \sprintf(', %1$s = :%1$s', $column), array_keys($values)));
     }
 
     /**
@@ -358,9 +440,9 @@ final readonly class ReservationStore
              FROM shopbite_reservation r
              INNER JOIN state_machine_state s ON s.id = r.state_id
              INNER JOIN shopbite_reservation_table_assignment a ON a.reservation_id = r.id
-             WHERE r.sales_channel_id = :channel AND s.technical_name IN (:blocking) AND ' . self::TAKEN_UNTIL . ' > :now
+             WHERE r.sales_channel_id = :channel AND ' . self::TAKES_TABLES . ' AND ' . self::TAKEN_UNTIL . ' > :now
              GROUP BY a.table_id',
-            ['channel' => Uuid::fromHexToBytes($salesChannelId), 'blocking' => ReservationStates::BLOCKING, 'now' => self::stored($now)],
+            ['channel' => Uuid::fromHexToBytes($salesChannelId), 'blocking' => ReservationStates::BLOCKING, 'requested' => ReservationStates::REQUESTED, 'now' => self::stored($now)],
             self::IDS,
         );
 
@@ -525,7 +607,7 @@ final readonly class ReservationStore
      *
      * @return list<Reservation>
      */
-    private function reservations(string $where, array $parameters, \DateTimeImmutable $keptSince): array
+    private function reservations(string $where, array $parameters, \DateTimeImmutable $keptSince, \DateTimeImmutable $now): array
     {
         $rows = $this->connection->fetchAllAssociative(
             'SELECT r.*, s.technical_name AS state
@@ -534,6 +616,7 @@ final readonly class ReservationStore
              WHERE ' . $where . ' AND ' . self::ENDED . ' >= :keptSince
              ORDER BY r.starts_at, r.created_at, r.id',
             [...$parameters, 'keptSince' => self::stored($keptSince)],
+            self::IDS,
         );
         if ($rows === []) {
             return [];
@@ -566,17 +649,23 @@ final readonly class ReservationStore
             self::IDS,
         );
 
-        return array_map(static function (array $row) use ($tables, $changes): Reservation {
+        return array_map(static function (array $row) use ($tables, $changes, $now): Reservation {
             $id = string()->coerce($row['id']);
             $change = $changes[$id] ?? ['created_at' => null, 'username' => null, 'name' => null];
             $name = nullable(string())->coerce($change['name']);
             $changedBy = $name === null || $name === '' ? nullable(string())->coerce($change['username']) : $name;
 
+            $holdUntil = self::moment($row['hold_until']);
+            $state = string()->coerce($row['state']);
+            if ($state === ReservationStates::REQUESTED && $holdUntil <= $now) {
+                $state = ReservationStates::EXPIRED;
+            }
+
             return new Reservation(
                 Uuid::fromBytesToHex($id),
                 int()->coerce($row['revision']),
                 $row['last_step'] === null ? null : Step::tryFrom(string()->coerce($row['last_step'])),
-                string()->coerce($row['state']),
+                $state,
                 string()->coerce($row['day']),
                 self::required($row['starts_at']),
                 self::required($row['ends_at']),
@@ -587,8 +676,12 @@ final readonly class ReservationStore
                 nullable(string())->coerce($row['note']),
                 $tables[$id] ?? [],
                 self::required($row['created_at']),
-                self::moment($change['created_at']),
+                // Expired when the hold time ended, not when the task has written it down.
+                $state === ReservationStates::EXPIRED ? $holdUntil : self::moment($change['created_at']),
                 $changedBy,
+                bool()->coerce($row['is_online']),
+                $holdUntil,
+                nullable(string())->coerce($row['cancelled_by']),
             );
         }, $rows);
     }

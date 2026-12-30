@@ -74,9 +74,19 @@ final readonly class FreeTables
      */
     public function suggestedIds(): array
     {
+        $best = $this->best();
+
+        return $best === null ? $this->together() : [$best->id];
+    }
+
+    /**
+     * The one free table that fits best, if there is one.
+     */
+    public function best(): ?DiningTable
+    {
         $best = $this->tables[0] ?? null;
 
-        return $best !== null && $best->fits($this->people) ? [$best->id] : $this->together();
+        return $best !== null && $best->fits($this->people) ? $best : null;
     }
 
     /**

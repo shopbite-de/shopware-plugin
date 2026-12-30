@@ -20,6 +20,7 @@ use ShopBite\Settings\Api\SettingsRoute;
 use ShopBite\Settings\RestaurantSettings;
 use ShopBite\Staff\BranchBinding;
 use ShopBite\Tests\Unit\Fulfillment\ShippingMethodLeadTimesTest;
+use ShopBite\Tests\Unit\Reservation\GuestDeskFixture;
 use Shopware\Core\Checkout\Shipping\ShippingMethodCollection;
 use Shopware\Core\Framework\Api\Context\AdminApiSource;
 use Shopware\Core\Framework\Context;
@@ -45,6 +46,8 @@ use Symfony\Component\HttpFoundation\Request;
 #[UsesClass(ShopBiteConfigRouteResponse::class)]
 class TimedPauseTest extends TestCase
 {
+    use GuestDeskFixture;
+
     private const string CHANNEL = '0190000000007000800000000000b001';
 
     private const string OTHER_CHANNEL = '0190000000007000800000000000b002';
@@ -104,7 +107,7 @@ class TimedPauseTest extends TestCase
 
         $settings = new RestaurantSettings($systemConfig, $this->clock);
         $this->settingsRoute = new SettingsRoute($settings, $connection, new BranchBinding($connection), $leadTimes);
-        $this->configRoute = new ShopBiteConfigRoute($systemConfig, $leadTimes, $settings);
+        $this->configRoute = new ShopBiteConfigRoute($systemConfig, $leadTimes, $settings, $this->guestDesk());
     }
 
     public function testPauseClosesOnlyThisChannelAndEndsWithoutAWrite(): void

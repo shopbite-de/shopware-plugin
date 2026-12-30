@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace ShopBite\Reservation;
 
 /**
- * A new reservation as the staff sends it, or guests without one who sit down now. Holds guest data,
+ * A new reservation as the staff or a guest sends it, or guests without one who sit down now. Holds guest data,
  * see Reservation.
  */
 final readonly class Entry
@@ -14,6 +14,9 @@ final readonly class Entry
     public const int MAX_PHONE = 40;
     public const int MAX_NOTE = 200;
     public const int MAX_TABLES = 20;
+
+    /** Of a guest online. The shortest numbers with their area code have about as many. */
+    private const int MIN_PHONE_DIGITS = 7;
 
     /**
      * @param list<string>|null       $tableIds null = the best free table, or tables
@@ -29,7 +32,53 @@ final readonly class Entry
         public ?array $tableIds,
         public ?\DateTimeImmutable $endsAt = null,
         public bool $isWalkIn = false,
+        /** null = any; guests take the best table there (GuestTables) */
+        public ?string $roomId = null,
     ) {
+    }
+
+    /**
+     * What a guest asks for online. The guest names a room at most, never a table.
+     *
+     * The attempt is stored as a hash that no entry of the staff has: whoever sends an attempt again
+     * gets the code of that reservation, so it must neither meet one of the staff nor be readable in
+     * the database. For the same reason it has to be longer than theirs, and random.
+     *
+     * @param array<array-key, mixed> $body
+     */
+    public static function byGuest(array $body): self
+    {
+        $fields = new RequestFields($body, ['attemptId', 'people', 'startsAt', 'roomId', 'name', 'phone', 'note']);
+        $attemptId = $fields->matching('attemptId', '/^[A-Za-z0-9_-]{20,64}$/D', 'must have 20 to 64 random characters (A-Z a-z 0-9 _ -).');
+        $phone = $fields->text('phone', self::MAX_PHONE);
+        if (preg_match('/^\+?[0-9 ()\/.-]+$/D', $phone) !== 1 || \strlen(self::digits($phone)) < self::MIN_PHONE_DIGITS) {
+            throw $fields->invalid('phone', \sprintf('must be a telephone number with at least %d digits.', self::MIN_PHONE_DIGITS));
+        }
+
+        return new self(
+            hash('sha256', 'guest ' . $attemptId),
+            $fields->int('people', 1, ReservationSettings::MAX_PEOPLE),
+            $fields->moment('startsAt'),
+            $fields->text('name', self::MAX_NAME),
+            $phone,
+            $fields->optionalText('note', self::MAX_NOTE),
+            null,
+            roomId: $fields->has('roomId') ? $fields->id('roomId') : null,
+        );
+    }
+
+    /**
+     * Whether two telephone numbers are the same one, written with or without the country code: their
+     * last digits are.
+     */
+    public static function isSamePhone(string $one, string $other): bool
+    {
+        return substr(self::digits($one), -self::MIN_PHONE_DIGITS) === substr(self::digits($other), -self::MIN_PHONE_DIGITS);
+    }
+
+    private static function digits(string $phone): string
+    {
+        return (string) preg_replace('/\D/', '', $phone);
     }
 
     /**

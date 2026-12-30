@@ -99,27 +99,28 @@ class ReservationStoreTest extends TestCase
     {
         $since = new \DateTimeImmutable('2027-01-02T12:00:00+01:00');
         foreach ([
-            static fn (ReservationStore $store): mixed => $store->find(self::CHANNEL, self::ID, $since),
-            static fn (ReservationStore $store): mixed => $store->ofDays(self::CHANNEL, '2027-01-01', '2027-01-02', $since),
+            static fn (ReservationStore $store): mixed => $store->find(self::CHANNEL, self::ID, $since, $since),
+            static fn (ReservationStore $store): mixed => $store->ofDays(self::CHANNEL, '2027-01-01', '2027-01-02', $since, $since),
         ] as $read) {
             $connection = new FakeConnection(static fn (): null => null);
             $read(new ReservationStore($connection));
 
-            self::assertStringContainsString('AND LEAST(r.ends_at, COALESCE(r.cancelled_at, r.ends_at)) >= :keptSince', $connection->statements[0]);
+            self::assertStringContainsString('AND LEAST(r.ends_at, COALESCE(r.cancelled_at, r.hold_until, r.ends_at)) >= :keptSince', $connection->statements[0]);
             self::assertSame('2027-01-02 11:00:00.000', $connection->parameters[0]['keptSince']);
         }
     }
 
-    public function testConfirmedAndSeatedReservationsTakeTables(): void
+    public function testReservationsTakeTablesAndRequestsOnlyWhileTheirHoldTimeRuns(): void
     {
         $connection = new FakeConnection(static fn (): null => null);
         $from = new \DateTimeImmutable('2027-01-02T19:00:00Z');
-        new ReservationStore($connection)->tableUses(self::CHANNEL, $from, $from->modify('+2 hours'), null);
+        new ReservationStore($connection)->tableUses(self::CHANNEL, $from, $from->modify('+2 hours'), null, $from);
 
-        self::assertStringContainsString('s.technical_name IN (:blocking)', $connection->statements[0]);
+        self::assertStringContainsString('s.technical_name IN (:blocking) AND (s.technical_name <> :requested OR r.hold_until > :now)', $connection->statements[0]);
+        self::assertSame(['requested', '2027-01-02 19:00:00.000'], [$connection->parameters[0]['requested'], $connection->parameters[0]['now']]);
         // Seated early: planned for after the visit, but there now.
         self::assertStringContainsString('(r.starts_at < :to OR s.technical_name = :seated)', $connection->statements[0]);
-        self::assertSame(['confirmed', 'seated'], $connection->parameters[0]['blocking']);
+        self::assertSame(['requested', 'confirmed', 'seated'], $connection->parameters[0]['blocking']);
         self::assertSame('seated', $connection->parameters[0]['seated']);
     }
 
@@ -146,7 +147,7 @@ class ReservationStoreTest extends TestCase
         $deleted = new ReservationStore($connection)->deleteEndedBefore(self::CHANNEL, new \DateTimeImmutable('2027-01-02T12:00:00Z'), 200);
 
         self::assertSame(2, $deleted);
-        self::assertStringContainsString('LEAST(r.ends_at, COALESCE(r.cancelled_at, r.ends_at)) < :keptSince LIMIT 200', $connection->statements[0]);
+        self::assertStringContainsString('LEAST(r.ends_at, COALESCE(r.cancelled_at, r.hold_until, r.ends_at)) < :keptSince LIMIT 200', $connection->statements[0]);
         self::assertSame([
             'DELETE FROM state_machine_history WHERE referenced_id IN (:ids) AND entity_name = :entity',
             'DELETE FROM shopbite_reservation WHERE id IN (:ids)',

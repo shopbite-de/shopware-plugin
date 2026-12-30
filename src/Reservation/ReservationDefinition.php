@@ -9,6 +9,7 @@ use Shopware\Core\Framework\DataAbstractionLayer\EntityDefinition;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityProtection\EntityProtectionCollection;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityProtection\ReadProtection;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityProtection\WriteProtection;
+use Shopware\Core\Framework\DataAbstractionLayer\Field\BoolField;
 use Shopware\Core\Framework\DataAbstractionLayer\Field\DateField;
 use Shopware\Core\Framework\DataAbstractionLayer\Field\DateTimeField;
 use Shopware\Core\Framework\DataAbstractionLayer\Field\FkField;
@@ -66,6 +67,9 @@ final class ReservationDefinition extends EntityDefinition
             new DateTimeField('ends_at', 'endsAt')->addFlags(new Required()),
             new DateTimeField('freed_at', 'freedAt'),
             new DateTimeField('cancelled_at', 'cancelledAt'),
+            new StringField('cancelled_by', 'cancelledBy', 8),
+            new BoolField('is_online', 'isOnline'),
+            new DateTimeField('hold_until', 'holdUntil'),
             new IntField('people', 'people')->addFlags(new Required()),
             new StringField('name', 'name', Entry::MAX_NAME)->addFlags(new Required()),
             new StringField('phone', 'phone', Entry::MAX_PHONE),

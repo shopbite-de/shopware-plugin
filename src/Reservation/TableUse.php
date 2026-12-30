@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace ShopBite\Reservation;
 
 /**
- * One table of a confirmed or seated reservation, and when it is taken.
+ * One table of a requested, confirmed or seated reservation, and when it is taken.
  *
  * | reservation                     | takes the table                                            |
  * | ------------------------------- | ---------------------------------------------------------- |
+ * | requested, its hold time runs   | from its start to its planned end                          |
+ * | requested, the hold time is over | not at all: there is no TableUse for it (ReservationStore) |
  * | confirmed                       | from its start to its planned end                          |
  * | seated                          | from the moment the guests sat down to the planned end, so |
  * |                                 | also before its start                                      |
@@ -30,6 +32,8 @@ final readonly class TableUse
         private \DateTimeImmutable $startsAt,
         private \DateTimeImmutable $endsAt,
         private ?\DateTimeImmutable $freedAt,
+        /** A guest has asked for it, and nobody has answered yet. */
+        public bool $isRequest = false,
     ) {
     }
 

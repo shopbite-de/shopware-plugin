@@ -96,6 +96,18 @@ final readonly class RequestFields
     }
 
     /**
+     * A day of the years 2000 to 2999, Y-m-d.
+     */
+    public function day(string $field): string
+    {
+        $rule = 'must be a day like 2027-01-02.';
+        $day = $this->matching($field, '/^2\d{3}-\d{2}-\d{2}$/D', $rule);
+        [$year, $month, $date] = array_map(\intval(...), explode('-', $day));
+
+        return checkdate($month, $date, $year) ? $day : throw $this->invalid($field, $rule);
+    }
+
+    /**
      * A moment with an offset, to the minute.
      */
     public function moment(string $field): \DateTimeImmutable

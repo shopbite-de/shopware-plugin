@@ -46,20 +46,61 @@ final readonly class VisitTime
             throw new ReservationRefused(ReservationRefused::TOO_FAR);
         }
 
+        return self::serviceOf($hours, $timeZone, $startsAt)[0]->format('Y-m-d');
+    }
+
+    /**
+     * Rows 3 to 6: midnight of the day, and when the service closes (the last one, if several overlap).
+     *
+     * @return array{\DateTimeImmutable, \DateTimeImmutable}
+     *
+     * @throws ReservationRefused when guests cannot come then
+     */
+    public static function serviceOf(OpeningHours $hours, \DateTimeZone $timeZone, \DateTimeImmutable $startsAt): array
+    {
         $day = $startsAt->setTimezone($timeZone)->setTime(0, 0);
         $isInHolidayService = false;
         foreach ([$day->modify('-1 day'), $day] as $serviceDay) {
+            $closing = [];
             foreach ($hours->services($serviceDay) as [$opens, $closes]) {
-                if ($startsAt < $opens || $startsAt >= $closes) {
-                    continue;
+                if ($startsAt >= $opens && $startsAt < $closes) {
+                    $closing[] = $closes;
                 }
-                if (!$hours->isHoliday($serviceDay)) {
-                    return $serviceDay->format('Y-m-d');
-                }
-                $isInHolidayService = true;
             }
+            if ($closing !== [] && !$hours->isHoliday($serviceDay)) {
+                return [$serviceDay, max($closing)];
+            }
+            $isInHolidayService = $isInHolidayService || $closing !== [];
         }
 
         throw new ReservationRefused($isInHolidayService || $hours->isHoliday($day) ? ReservationRefused::HOLIDAY : ReservationRefused::CLOSED);
+    }
+
+    /**
+     * Each opening of a day and every quarter hour of the clock until before closing.
+     *
+     * @return list<\DateTimeImmutable> in order, in the time zone of the day
+     */
+    public static function starts(OpeningHours $hours, \DateTimeImmutable $day): array
+    {
+        $starts = [];
+        foreach ($hours->services($day) as [$opens, $closes]) {
+            // Quarter hours of the clock on the wall are those of the timestamp in every time zone of today.
+            for ($start = $opens->getTimestamp(); $start < $closes->getTimestamp(); $start = 900 * (intdiv($start, 900) + 1)) {
+                $starts[] = $start;
+            }
+        }
+        $starts = array_unique($starts);
+        sort($starts);
+
+        return array_map($day->setTimestamp(...), $starts);
+    }
+
+    /**
+     * Real minutes, also over a clock change.
+     */
+    public static function after(\DateTimeImmutable $moment, int $minutes): \DateTimeImmutable
+    {
+        return $moment->setTimestamp($moment->getTimestamp() + 60 * $minutes);
     }
 }

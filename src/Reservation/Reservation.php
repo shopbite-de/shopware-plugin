@@ -11,9 +11,15 @@ namespace ShopBite\Reservation;
  */
 final readonly class Reservation
 {
+    public const string BY_GUEST = 'guest';
+    public const string BY_STAFF = 'staff';
+
     /**
      * @param string             $day      the day whose service it belongs to, Y-m-d
      * @param list<DiningTable>  $tables
+     * @param string             $state    as it is now: a request is read as expired once its hold time is over
+     * @param bool               $isOnline a guest asked for it online
+     * @param ?string            $cancelledBy one of the two BY_, only for what was asked for online
      */
     public function __construct(
         public string $id,
@@ -33,6 +39,10 @@ final readonly class Reservation
         public \DateTimeImmutable $createdAt,
         public ?\DateTimeImmutable $stateChangedAt,
         public ?string $stateChangedBy,
+        public bool $isOnline = false,
+        /** Set exactly while it is requested or expired: until when its tables are held. */
+        public ?\DateTimeImmutable $holdUntil = null,
+        public ?string $cancelledBy = null,
     ) {
     }
 
@@ -78,6 +88,8 @@ final readonly class Reservation
             'stateChangedAt' => $local($this->stateChangedAt),
             'stateChangedBy' => $this->stateChangedBy,
             'steps' => ReservationSteps::possible($this, $now->setTimezone($timeZone)),
+            // Only here: without guests online every answer is as it was before.
+            ...($this->isOnline ? ['request' => ['holdUntil' => $local($this->holdUntil), 'cancelledBy' => $this->cancelledBy]] : []),
         ];
     }
 }
