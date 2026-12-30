@@ -74,7 +74,7 @@ final readonly class RequestFields
     {
         $value = $this->text($field, $maxLength);
 
-        return preg_match('/[^\p{C}\p{Z}\p{M}\x{115F}\x{1160}\x{3164}\x{FFA0}\x{2800}]/u', $value) === 1 ? $value : throw $this->invalid($field, 'must not be empty.');
+        return preg_match('/[^\p{C}\p{Z}\p{M}\x{115F}\x{1160}\x{3164}\x{FFA0}\x{2800}\x{1D159}\x{13441}]/u', $value) === 1 ? $value : throw $this->invalid($field, 'must not be empty.');
     }
 
     public function optionalText(string $field, int $maxLength): ?string
