@@ -34,17 +34,20 @@ use Symfony\Component\Clock\NativeClock;
  *
  * | # | the request                                                        | answer                      |
  * | - | ------------------------------------------------------------------ | --------------------------- |
- * | 1 | guests cannot ask online                                           | 409 off                     |
+ * | 1 | the feature is `off`                                               | 409 off                     |
  * | 2 | the same attempt is stored                                         | that reservation as it is now, whatever else is sent |
- * | 3 | a larger group than online, or MAX_OPEN requests are unanswered    | 409, please call            |
- * | 4 | the time is not offered, or no table is free                       | 409 with the times that are |
- * | 5 | the client has sent too many (GuestLimits)                         | 429                         |
- * | 6 | under the lock 1 to 4 again; MAX_OPEN_PER_PHONE unanswered requests with this number | 409, please call |
- * | 7 | the best table of the room that was offered                        | 201, and the answer names it |
+ * | 3 | guests cannot ask online: `book`                                   | 409 off                     |
+ * | 4 | a larger group than online, or MAX_OPEN requests are unanswered    | 409, please call            |
+ * | 5 | the time is not offered, or no table is free                       | 409 with the times that are |
+ * | 6 | the client has sent too many (GuestLimits)                         | 429                         |
+ * | 7 | under the lock 1 to 5 again; MAX_OPEN_PER_PHONE unanswered requests with this number | 409, please call |
+ * | 8 | the best table of the room that was offered                        | 201, and the answer names it |
  *
- * - Rows 1 to 4 come first without the lock: a request that cannot succeed neither makes the staff
+ * - A restaurant goes back to `book` when it is overrun. Whoever has asked already still has to see
+ *   the request and cancel it, so status() and cancel() need only that the feature is not `off`.
+ * - Rows 1 to 5 come first without the lock: a request that cannot succeed neither makes the staff
  *   wait nor uses up what the client may send.
- * - Row 6 is where two guests meet. Whoever comes second gets another table of the same room at the
+ * - Row 7 is where two guests meet. Whoever comes second gets another table of the same room at the
  *   same time, or the times that are left. The number is checked only here, after the limit, and
  *   answered like a full desk, so nobody can try out which numbers have asked for a table.
  * - The times in a refusal are found after the lock is released.
@@ -119,12 +122,13 @@ final readonly class GuestDesk
      */
     public function request(string $salesChannelId, Entry $entry, ?string $address, Context $context): array
     {
-        $settings = $this->settingsWhenOnline($salesChannelId);
+        $settings = $this->settingsWhenOn($salesChannelId);
         $timeZone = $this->timeZone($salesChannelId);
         $stored = $this->ofAttempt($salesChannelId, $timeZone, $entry, $settings);
         if ($stored !== null) {
             return [$stored, false];
         }
+        self::assertOnline($settings);
 
         $reason = null;
         if (\count($this->store->phonesOfRequests($salesChannelId, $this->clock->now())) < self::MAX_OPEN
@@ -133,11 +137,12 @@ final readonly class GuestDesk
             // Read before the lock like for an entry of the staff, and slow enough to stay out of it.
             $hours = $this->calendar->openingHours($salesChannelId, $timeZone, $this->clock->now(), $context);
             $answer = $this->work->run($salesChannelId, function (ReservationSettings $settings) use ($salesChannelId, $timeZone, $entry, $hours): array|string|null {
-                self::assertOnline($settings);
+                self::assertOn($settings);
                 $stored = $this->ofAttempt($salesChannelId, $timeZone, $entry, $settings);
                 if ($stored !== null) {
                     return [$stored, false];
                 }
+                self::assertOnline($settings);
                 $now = $this->clock->now();
                 $phones = $this->store->phonesOfRequests($salesChannelId, $now);
                 $ofThisPhone = array_filter($phones, static fn (string $phone): bool => Entry::isSamePhone($phone, (string) $entry->phone));
@@ -174,7 +179,7 @@ final readonly class GuestDesk
      */
     public function status(string $salesChannelId, #[\SensitiveParameter] string $code): array
     {
-        $settings = $this->settingsWhenOnline($salesChannelId);
+        $settings = $this->settingsWhenOn($salesChannelId);
         $timeZone = $this->timeZone($salesChannelId);
         $now = $this->clock->now();
 
@@ -186,12 +191,12 @@ final readonly class GuestDesk
      */
     public function cancel(string $salesChannelId, #[\SensitiveParameter] string $code, Context $context): array
     {
-        $this->settingsWhenOnline($salesChannelId);
+        $this->settingsWhenOn($salesChannelId);
         $id = $this->idOf($code);
         $timeZone = $this->timeZone($salesChannelId);
 
         return $this->work->run($salesChannelId, function (ReservationSettings $settings) use ($salesChannelId, $timeZone, $id, $context): array {
-            self::assertOnline($settings);
+            self::assertOn($settings);
             $now = $this->clock->now();
             $reservation = $this->existing($salesChannelId, $id, $settings, $now);
             $decision = ReservationSteps::guestCancels($reservation, $now);
@@ -426,6 +431,21 @@ final readonly class GuestDesk
         self::assertOnline($settings);
 
         return $settings;
+    }
+
+    private function settingsWhenOn(string $salesChannelId): ReservationSettings
+    {
+        $settings = $this->store->settings($salesChannelId);
+        self::assertOn($settings);
+
+        return $settings;
+    }
+
+    private static function assertOn(ReservationSettings $settings): void
+    {
+        if (!$settings->isOn()) {
+            throw new ReservationRefused(ReservationRefused::OFF);
+        }
     }
 
     private static function assertOnline(ReservationSettings $settings): void

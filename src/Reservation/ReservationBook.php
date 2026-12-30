@@ -365,7 +365,7 @@ final readonly class ReservationBook
      */
     public function step(string $salesChannelId, \DateTimeZone $timeZone, string $id, StepRequest $request, Context $context): array
     {
-        $hours = $request->startsAt === null ? null : $this->calendar->openingHours($salesChannelId, $timeZone, $request->startsAt, $context);
+        $hours = $request->startsAt === null ? null : $this->calendar->openingHours($salesChannelId, $timeZone, min($request->startsAt, $this->clock->now()), $context);
 
         return $this->work->run($salesChannelId, function (ReservationSettings $settings) use ($salesChannelId, $timeZone, $id, $request, $hours, $context): array {
             self::assertOn($settings);
@@ -416,7 +416,7 @@ final readonly class ReservationBook
         if ($hours !== null && ReservationSteps::isNewTime($reservation, $request)) {
             $changes = [...$changes, 'day' => VisitTime::dayOf($hours, $timeZone, $startsAt, $endsAt, $now), 'starts_at' => $startsAt];
             // A move by the staff never makes a request expire at once: too late for the rule, it stays.
-            $latest = GuestTimes::latestHold($startsAt);
+            $latest = new GuestTimes($hours, $timeZone, $settings, $now)->latestHold($startsAt);
             if ($reservation->holdUntil > $latest && $latest > $now) {
                 $changes['hold_until'] = $latest;
             }

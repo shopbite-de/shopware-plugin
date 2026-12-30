@@ -51,6 +51,7 @@ class GuestReservationRouteTest extends TestCase
     /** @var array<string, ?string> */
     private array $reservation = [];
     private bool $isStored = false;
+    private bool $isBookFromTheLockOn = false;
     /** @var list<string> the numbers of the unanswered requests */
     private array $phones = [];
     /** @var list<array<string, ?string>> */
@@ -134,12 +135,38 @@ class GuestReservationRouteTest extends TestCase
     }
 
     #[DataProvider('routes')]
-    public function testOffForGuestsUnlessTheRestaurantTakesRequests(string $route): void
+    public function testOffIsOffForEverything(string $route): void
     {
-        foreach (['off', 'book'] as $this->mode) {
+        $this->mode = 'off';
+        $this->isStored = true;
+
+        self::assertSame([409, 'SHOPBITE__RESERVATIONS_OFF'], self::seen($this->call($route)));
+        self::assertSame([], $this->writes());
+    }
+
+    public function testBackToTheBookOnlyNewRequestsAreOff(): void
+    {
+        $this->mode = 'book';
+        foreach (['options', 'request'] as $route) {
             self::assertSame([409, 'SHOPBITE__RESERVATIONS_OFF'], self::seen($this->call($route)));
         }
         self::assertSame([], $this->writes());
+        self::assertSame(['shopbite_reservation_ask', 'shopbite_reservation_ask'], $this->limits);
+
+        $this->isStored = true;
+        $this->reservation = ['state' => 'confirmed'];
+        self::assertSame([200, 'confirmed'], [$this->call('request')->getStatusCode(), self::json($this->call('request'))['state']]);
+        self::assertSame('confirmed', self::json($this->call('status'))['state']);
+        self::assertSame('cancelled', self::json($this->call('cancel'))['state']);
+        self::assertSame(['cancel'], $this->transitions);
+    }
+
+    public function testBackToTheBookWhileARequestWaitsForTheLock(): void
+    {
+        $this->isBookFromTheLockOn = true;
+
+        self::assertSame([409, 'SHOPBITE__RESERVATIONS_OFF'], self::seen($this->call('request')));
+        self::assertNull($this->connection->position('INSERT INTO shopbite_reservation ('));
     }
 
     #[DataProvider('routes')]
@@ -397,7 +424,7 @@ class GuestReservationRouteTest extends TestCase
         return match (true) {
             str_contains($sql, 'FROM sales_channel ') => ['id' => $parameters['id']],
             str_contains($sql, 'SELECT * FROM shopbite_reservation_settings') => [
-                'mode' => $this->mode,
+                'mode' => $this->isBookFromTheLockOn && str_contains($sql, 'FOR UPDATE') ? 'book' : $this->mode,
                 'durations' => '[{"upToPeople":null,"minutes":120}]',
                 'delete_after_days' => '10',
                 'tables_revision' => '1',

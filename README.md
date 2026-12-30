@@ -242,11 +242,11 @@ Moments in a request are ISO 8601 **with an offset** (else 400); seconds are cut
 | `daysAhead` | 60 | 1, 365 | for how many days after today |
 | `lastArrivalMinutes` | 60 | 0, 720 | how long before closing guests arrive at the latest |
 | `largestOnlineGroup` | 9 | 1, 500 | the largest group; the largest table is the limit as well |
-| `holdMinutes` | 120 | 15, 1440 | how long a request holds its table, counted in opening time only. It ends 30 minutes before the visit at the latest |
+| `holdMinutes` | 120 | 15, 1440 | how long a request holds its table, counted in opening time only. It ends 30 minutes before the visit at the latest, see [When nobody answers](#when-nobody-answers) |
 
 - `deletion.lastRunAt`: when the deletion last ran for this sales channel, `null` when it never did. `deletion.overdue`: it has not run for two days, so Shopware's scheduled tasks do not work. Show a warning then.
 
-`PATCH /settings` takes any of `reservations`, `durations`, `deleteAfterDays` and the five for guests, and answers with the new settings. Switching off keeps tables and reservations; they are still deleted when their time has come. Going back from `online` to `book` keeps the requests: the staff can still answer them, the guest routes say that the feature is off.
+`PATCH /settings` takes any of `reservations`, `durations`, `deleteAfterDays` and the five for guests, and answers with the new settings. Switching off keeps tables and reservations; they are still deleted when their time has come. Going back from `online` to `book` keeps the requests: the staff can still answer them, and the guests can still see and cancel them. Only new ones are off.
 
 With `off` every other route below answers 409 `SHOPBITE__RESERVATIONS_OFF`.
 
@@ -462,7 +462,7 @@ A request of a guest. Every other step is 409 for these three states, and `confi
 | `decline` | `declined` | `declined`, until the visit begins | same |
 | `move`, `change` | as for `confirmed`; it stays `requested` | 409 | 409 |
 
-The end of the hold time changes no `revision`: an answer that arrives a second late is carried out as a late one, if it can be. A `requested` reservation that is moved to an earlier time holds its table until 30 minutes before the new start at the latest.
+The end of the hold time changes no `revision`: an answer that arrives a second late is carried out as a late one, if it can be. A `requested` reservation that is moved to an earlier time holds its table until 30 minutes before the new start at the latest (until the new start, if the restaurant is open for less than 30 minutes from now until then).
 
 | Step | `confirmed` | `seated` | `seated`, freed | `no_show` | `cancelled` |
 | --- | --- | --- | --- | --- | --- |
@@ -532,7 +532,13 @@ Store API, all `POST` with a JSON body, all answers with `Cache-Control: no-stor
 | `/store-api/shopbite/reservation/status` | what has become of it |
 | `/store-api/shopbite/reservation/cancel` | the guest does not come |
 
-With `off` and `book` all four answer 409 `SHOPBITE__RESERVATIONS_OFF`. Whether guests can ask is in `GET /store-api/shopbite/config`: `"reservations": {"largestGroup": 6, "daysAhead": 60}`. The field is there only while they can; show nothing without it. It is missing also while there is no table that is switched on.
+| Setting | `options`, a new request | `status`, `cancel`, and a stored request sent again |
+| --- | --- | --- |
+| `online` | yes | yes |
+| `book` | 409 `SHOPBITE__RESERVATIONS_OFF` | yes |
+| `off` | 409 `SHOPBITE__RESERVATIONS_OFF` | 409 `SHOPBITE__RESERVATIONS_OFF` |
+
+So a restaurant that is overrun goes back to `book`, and whoever has asked already still sees the answer and can cancel. Whether guests can ask is in `GET /store-api/shopbite/config`: `"reservations": {"largestGroup": 6, "daysAhead": 60}`. The field is there only while they can; without it show no form, but keep the page for the status. It is missing also while there is no table that is switched on.
 
 #### Options
 
@@ -641,7 +647,16 @@ A client is an IPv4 address or the first 64 bits of an IPv6 address. **When a st
 
 #### When nobody answers
 
-The end of the hold time is stored with the request and compared on every read, so the table is free from that moment on, also when the scheduled tasks stand still. `shopbite.reservation.expire_requests` only writes the state down, once an hour. A request that comes in while the restaurant is closed holds its table over the closed hours, but not past 30 minutes before the visit: with an early visit it can expire before anybody has opened. Choose `minimumNoticeMinutes` accordingly.
+The end of the hold time is stored with the request and compared on every read, so the table is free from that moment on, also when the scheduled tasks stand still. `shopbite.reservation.expire_requests` only writes the state down, once an hour.
+
+A request holds its table for `holdMinutes` of opening time (holidays do not count), but until 30 minutes before the visit at the latest. **If the restaurant is open for less than 30 minutes between the request and that moment, it holds the table until the visit begins.** So no request expires before anybody could see it. With `holdMinutes` 120 and an opening at 17:00:
+
+| Asked for | The visit | The table is held until |
+| --- | --- | --- |
+| at night | 20:00 | 19:00 |
+| at night | 18:15 | 17:45 |
+| at night | 17:45 | 17:45, the start |
+| at 17:00 | 19:00 | 18:30 |
 
 ### Deletion
 
