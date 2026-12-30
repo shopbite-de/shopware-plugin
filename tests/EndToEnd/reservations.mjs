@@ -1101,7 +1101,13 @@ const written = (() => {
   }
 })()
 if (written.trim() === '') console.log('skip logs: LOGS printed nothing, so there was nothing to search')
-else check('logs: no name, no number, no code', ![GUEST, PHONE, '555-0123', 'Secret note', ...phones, ...codes].some((secret) => written.includes(secret)), written.length)
+else {
+  // With the area code, in any writing: eight digits alone also turn up in a time or a duration.
+  const numbers = new Set(phones)
+  const found = [...written.matchAll(/30(?:%20|\D{0,3})(?=(\d{8}))/g)].map(([, digits]) => digits).filter((digits) => numbers.has(digits))
+  found.push(...[GUEST, PHONE, '555-0123', 'Secret note', ...codes].filter((secret) => written.includes(secret)))
+  equal('logs: no name, no number, no code', found, [])
+}
 await manager('PATCH', `${base}/settings`, { reservations: 'book' })
 
 console.log(failed === 0 ? '\nall ok' : `\n${failed} failed`)
