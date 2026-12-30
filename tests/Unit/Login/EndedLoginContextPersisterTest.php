@@ -44,7 +44,13 @@ final class EndedLoginContextPersisterTest extends TestCase
         $this->persister($row)->save(self::TOKEN, self::CHANGE, self::CHANNEL, self::CUSTOMER);
 
         self::assertSame($saved, $this->saved);
-        self::assertSame($row === false ? ['BEGIN', 'lock token', 'lock customer_id', 'COMMIT'] : ['BEGIN', 'lock token', 'COMMIT'], $this->statements);
+        self::assertSame([
+            'BEGIN',
+            'lock token',
+            ...($row === false ? ['lock customer_id'] : []),
+            ...($saved === [] ? [] : ['save']),
+            'COMMIT',
+        ], $this->statements);
     }
 
     /**
@@ -57,7 +63,7 @@ final class EndedLoginContextPersisterTest extends TestCase
         $this->persister(false, login: $login)->save(self::TOKEN, self::CHANGE, self::CHANNEL, self::CUSTOMER);
 
         self::assertSame($saved, $this->saved);
-        self::assertSame(['BEGIN', 'lock token', 'lock customer_id', 'COMMIT'], $this->statements);
+        self::assertSame(['BEGIN', 'lock token', 'lock customer_id', 'save', 'COMMIT'], $this->statements);
     }
 
     /**
@@ -96,22 +102,42 @@ final class EndedLoginContextPersisterTest extends TestCase
             [self::TOKEN, self::CHANGE_WITHOUT_LOGIN, self::CHANNEL, null],
             [self::TOKEN, ['customerId' => self::CUSTOMER], self::CHANNEL, self::CUSTOMER],
         ], $this->saved);
-        self::assertSame([], $this->statements);
+        self::assertSame(['save', 'save'], $this->statements);
     }
 
     public function testADeadlockIsTriedAgain(): void
     {
-        $deadlock = new DeadlockException(new class ('deadlock') extends \Exception implements DriverException {
-            #[\Override]
-            public function getSQLState(): string
-            {
-                return '40001';
-            }
-        }, null);
-
-        $this->persister(false, $deadlock)->save(self::TOKEN, self::CHANGE, self::CHANNEL, self::CUSTOMER);
+        $this->persister(false, self::deadlock())->save(self::TOKEN, self::CHANGE, self::CHANNEL, self::CUSTOMER);
 
         self::assertSame([[self::TOKEN, self::CHANGE_WITHOUT_LOGIN, self::CHANNEL, null]], $this->saved);
+    }
+
+    /** Up to Shopware 6.7.13.0 a changed password can meet a deadlock with a save; without another try the login stayed. */
+    public function testRevokingTheLoginsIsTriedAgainAfterADeadlock(): void
+    {
+        $calls = [];
+        $inner = self::createStub(SalesChannelContextPersister::class);
+        $inner->method('revokeAllCustomerTokens')->willReturnCallback(static function (string ...$tokens) use (&$calls): void {
+            $calls[] = $tokens;
+            if (\count($calls) < 3) {
+                throw self::deadlock();
+            }
+        });
+
+        new EndedLoginContextPersister($inner, self::createStub(Connection::class))->revokeAllCustomerTokens(self::CUSTOMER, 'kept');
+
+        self::assertSame(array_fill(0, 3, [self::CUSTOMER, 'kept']), $calls);
+    }
+
+    /** The request then fails: it must not say that the password is changed while the old login lives on. */
+    public function testRevokingTheLoginsFailsWhenEveryTryMeetsADeadlock(): void
+    {
+        $inner = self::createStub(SalesChannelContextPersister::class);
+        $inner->method('revokeAllCustomerTokens')->willThrowException(self::deadlock());
+
+        $this->expectException(DeadlockException::class);
+
+        new EndedLoginContextPersister($inner, self::createStub(Connection::class))->revokeAllCustomerTokens(self::CUSTOMER);
     }
 
     public function testEverythingElseIsPassedOn(): void
@@ -178,10 +204,22 @@ final class EndedLoginContextPersisterTest extends TestCase
         $inner = self::createStub(SalesChannelContextPersister::class);
         $inner->method('load')->willReturn($login ?? []);
         $inner->method('save')->willReturnCallback(function (string $token, array $parameters, string $channel, ?string $customer = null): void {
+            $this->statements[] = 'save';
             $this->saved[] = [$token, $parameters, $channel, $customer];
         });
 
         return new EndedLoginContextPersister($inner, $connection);
+    }
+
+    private static function deadlock(): DeadlockException
+    {
+        return new DeadlockException(new class ('deadlock') extends \Exception implements DriverException {
+            #[\Override]
+            public function getSQLState(): string
+            {
+                return '40001';
+            }
+        }, null);
     }
 
     private static function bytes(string $id): string

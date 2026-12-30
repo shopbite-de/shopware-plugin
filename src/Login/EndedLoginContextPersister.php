@@ -6,6 +6,7 @@ namespace ShopBite\Login;
 
 use Doctrine\DBAL\Connection;
 use Psl\Type;
+use Shopware\Core\Framework\DataAbstractionLayer\Doctrine\RetryableQuery;
 use Shopware\Core\Framework\DataAbstractionLayer\Doctrine\RetryableTransaction;
 use Shopware\Core\Framework\Uuid\Uuid;
 use Shopware\Core\System\SalesChannel\Context\SalesChannelContextPersister;
@@ -103,10 +104,19 @@ final class EndedLoginContextPersister extends SalesChannelContextPersister
         return $this->inner->load($token, $salesChannelId, $customerId);
     }
 
+    /**
+     * This locks the key of the customer, then the row. A save holds the row and, up to Shopware 6.7.13.0
+     * (`REPLACE`), then needs the key: a deadlock, which the database ends by refusing this statement. Not
+     * avoided by another order in `save()`, because `replace()` (logout, login) and `delete()` lock the row
+     * first and would meet it instead. Tried again it is safe: one statement, the same result.
+     * When every try fails, the error reaches the request.
+     */
     #[\Override]
     public function revokeAllCustomerTokens(string $customerId, string ...$preserveTokens): void
     {
-        $this->inner->revokeAllCustomerTokens($customerId, ...$preserveTokens);
+        RetryableQuery::retryable($this->connection, function () use ($customerId, $preserveTokens): void {
+            $this->inner->revokeAllCustomerTokens($customerId, ...$preserveTokens);
+        });
     }
 
     private function customerOfExpiredLogin(string $token, string $salesChannelId, string $customerId): ?string

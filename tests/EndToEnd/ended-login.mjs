@@ -13,6 +13,7 @@
 //   ADMIN_PASSWORD  shopware
 //   SQL             docker compose exec -T database mariadb -uroot -proot -N shopware
 //   ROUNDS          40 (the login ends and changes at the same moment)
+//   LOOPS           60 (the login ends while six clients change the context all the time)
 //   HASHING         400 (milliseconds that a password change takes at most; the changes are spread over them)
 import { execSync, spawn } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -20,6 +21,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 const URL = process.env.SHOPWARE_URL ?? 'http://localhost:8000'
 const SQL = process.env.SQL ?? 'docker compose exec -T database mariadb -uroot -proot -N shopware'
 const ROUNDS = Number(process.env.ROUNDS ?? 40)
+const LOOPS = Number(process.env.LOOPS ?? 60)
 
 let failed = 0
 const check = (name, ok, seen) => {
@@ -239,6 +241,43 @@ for (const [name, path, body, head] of [
     if (loginOf(guest.token) !== null) outcomes.revived++
   }
   equal(`${name} and two changes at the same moment, ${ROUNDS} rounds`, outcomes, { revived: 0, refused: [] })
+}
+
+// Changes in a loop until the login has ended. Up to 6.7.13.0 Shopware saves with a REPLACE, which locks in
+// another order than the end of a login: these rounds meet the deadlocks.
+for (const [name, end] of [
+  ['reset by e-mail', (guest) => {
+    const hash = randomBytes(16).toString('hex')
+    // Without the mail, which Shopware limits.
+    sql(`INSERT INTO customer_recovery (id, hash, customer_id, created_at) VALUES (UNHEX('${id()}'), '${hash}', UNHEX('${guest.id}'), NOW(3))`)
+    return store('POST', 'account/recovery-password-confirm', undefined, { hash, newPassword: 'third-password-3', newPasswordConfirm: 'third-password-3' })
+  }],
+  ['logout', (guest) => store('POST', 'account/logout', guest.token, {})],
+  ['deleted account', (guest) => store('DELETE', 'account/customer', guest.token)],
+]) {
+  const outcomes = { revived: 0, failed: {} }
+  let declined = 0
+  const fail = (what) => { outcomes.failed[what] = (outcomes.failed[what] ?? 0) + 1 }
+  for (let round = 0; round < LOOPS; round++) {
+    guest = await register()
+    let over = false
+    const clients = Promise.all([0, 1, 2, 3, 4, 5].map(async (nth) => {
+      while (!over) {
+        const { status } = await store('PATCH', 'context', guest.token, { shippingMethodId: methods[nth % methods.length] })
+        // Shopware 6.7.3.1 reads a customer that is half deleted (HTTP 500), without the plugin too.
+        if (status !== 200 && name !== 'deleted account') fail(`change ${status}`)
+      }
+    }))
+    const { status } = await end(guest)
+    over = true
+    await clients
+    // MariaDB can refuse the deletion of a customer that is read meanwhile (1020, HTTP 400), without the
+    // plugin too: then the account is still there, and so is its login.
+    if (name === 'deleted account' && status === 400) declined++
+    else if (status >= 300) fail(`end ${status}`)
+    else if (loginOf(guest.token) !== null) outcomes.revived++
+  }
+  equal(`${name} while six clients change the context, ${LOOPS} rounds${declined ? ` (${declined} deletions declined)` : ''}`, outcomes, { revived: 0, failed: {} })
 }
 
 guest = await register()
