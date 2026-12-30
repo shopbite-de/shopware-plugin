@@ -55,7 +55,8 @@ class VisitTimeTest extends TestCase
         yield 'past midnight in the service of a holiday' => ['2026-11-21T00:30:00+01:00', ReservationRefused::HOLIDAY, ['2026-11-20']];
         yield 'past midnight into a holiday' => ['2026-11-21T00:30:00+01:00', '2026-11-20', ['2026-11-21']];
         yield 'the day after a holiday' => ['2026-11-21T18:00:00+01:00', '2026-11-21', ['2026-11-20']];
-        yield 'a holiday closes only the row that begins on it' => ['2026-11-22T01:00:00+01:00', '2026-11-22', ['2026-11-21']];
+        yield 'past midnight in two rows in the service of a holiday' => ['2026-11-22T01:00:00+01:00', ReservationRefused::HOLIDAY, ['2026-11-21']];
+        yield 'past midnight in two rows into a holiday' => ['2026-11-22T01:00:00+01:00', '2026-11-21', ['2026-11-22']];
 
         yield 'guests who are already there' => ['2026-11-16T11:45:00+01:00', '2026-11-16'];
         yield 'a year ahead' => ['2027-11-15T18:00:00+01:00', '2027-11-15'];
@@ -126,6 +127,16 @@ class VisitTimeTest extends TestCase
 
         self::assertSame('2026-11-17', self::dayOf($hours, '2026-11-17T00:00:00+01:00', '2026-11-16T12:00:00+01:00'));
         self::assertSame('2026-11-17', self::dayOf($hours, '2026-11-17T23:59:00+01:00', '2026-11-16T12:00:00+01:00'));
+    }
+
+    public function testARowFromMidnightIsADayOfItsOwnUnlessTheEveningBeforeRunsIntoIt(): void
+    {
+        $sunday = static fn (array ...$saturday): string => self::dayOf([[7, '00:00', '02:00'], ...$saturday], '2026-11-22T01:00:00+01:00', '2026-11-16T12:00:00+01:00');
+
+        self::assertSame('2026-11-22', $sunday(), 'no evening before');
+        self::assertSame('2026-11-22', $sunday([6, '17:00', '23:30']), 'a break before midnight');
+        self::assertSame('2026-11-22', $sunday([6, '00:00', '24:00']), 'the day before is open around the clock');
+        self::assertSame('2026-11-21', $sunday([6, '17:00', '24:00']), 'without a break');
     }
 
     /**

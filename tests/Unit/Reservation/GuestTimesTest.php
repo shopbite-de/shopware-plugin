@@ -103,10 +103,13 @@ class GuestTimesTest extends TestCase
         self::assertSame(['2026-11-18 29', '2026-11-20 29', '2026-11-23 24', '2026-11-25 29', '2026-11-26 29', '2026-11-27 29', '2026-11-30 24'], $days);
     }
 
+    /**
+     * @param list<array{int, string, string}> $hours
+     */
     #[DataProvider('wishes')]
-    public function testAWishPastMidnightIsInTheNightOfItsDay(string $day, string $time, string $expected): void
+    public function testAWishPastMidnightIsInTheNightOfItsDay(string $day, string $time, string $expected, array $hours = self::WEEK): void
     {
-        self::assertSame($expected, self::times()->moment(self::day($day), $time)->format(\DATE_ATOM));
+        self::assertSame($expected, self::times(hours: $hours)->moment(self::day($day), $time)->format(\DATE_ATOM));
     }
 
     /**
@@ -118,6 +121,80 @@ class GuestTimesTest extends TestCase
         yield 'past midnight' => ['2026-11-18', '00:30', '2026-11-19T00:30:00+01:00'];
         yield 'at closing' => ['2026-11-18', '02:00', '2026-11-18T02:00:00+01:00'];
         yield 'closed day' => ['2026-11-17', '00:30', '2026-11-17T00:30:00+01:00'];
+
+        $daily = static fn (string $opens, string $closes): array => array_map(static fn (int $day): array => [$day, $opens, $closes], range(1, 7));
+        $twoRows = [...$daily('00:00', '02:00'), ...$daily('17:30', '24:00')];
+        yield 'two rows: past midnight' => ['2026-11-18', '00:30', '2026-11-19T00:30:00+01:00', $twoRows];
+        yield 'two rows: at midnight' => ['2026-11-18', '00:00', '2026-11-19T00:00:00+01:00', $twoRows];
+        yield 'two rows: in the evening' => ['2026-11-18', '19:00', '2026-11-18T19:00:00+01:00', $twoRows];
+        yield 'two rows: at closing' => ['2026-11-18', '02:00', '2026-11-18T02:00:00+01:00', $twoRows];
+        yield 'around the clock' => ['2026-11-18', '00:30', '2026-11-18T00:30:00+01:00', $daily('00:00', '24:00')];
+        yield 'only at night' => ['2026-11-18', '00:30', '2026-11-18T00:30:00+01:00', $daily('00:00', '02:00')];
+        yield 'at night after a break at midnight' => ['2026-11-18', '00:30', '2026-11-18T00:30:00+01:00', [...$daily('00:00', '02:00'), ...$daily('17:30', '23:30')]];
+        yield 'the evening before is closed' => ['2026-11-18', '00:30', '2026-11-18T00:30:00+01:00', [[3, '00:00', '02:00'], [3, '17:30', '24:00'], [4, '00:00', '02:00']]];
+        yield 'breakfast' => ['2026-11-18', '06:00', '2026-11-18T06:00:00+01:00', [...$twoRows, ...$daily('06:00', '10:00')]];
+    }
+
+    /**
+     * @return iterable<string, array{string, 1?: list<string>, 2?: list<int>, 3?: string}> now, holidays, days whose evening is closed, closing time
+     */
+    public static function nights(): iterable
+    {
+        yield 'an ordinary week' => ['2026-11-18T12:00:00+01:00'];
+        yield 'asked past midnight' => ['2026-11-18T00:40:00+01:00'];
+        yield 'a holiday' => ['2026-11-18T12:00:00+01:00', ['2026-11-20']];
+        yield 'asked past midnight after a holiday' => ['2026-11-18T00:40:00+01:00', ['2026-11-17']];
+        yield 'two holidays' => ['2026-11-18T12:00:00+01:00', ['2026-11-20', '2026-11-21']];
+        yield 'a closed evening' => ['2026-11-18T12:00:00+01:00', [], [5]];
+        yield 'a closed evening after a holiday' => ['2026-11-18T12:00:00+01:00', ['2026-11-19'], [5]];
+        yield 'clocks go back' => ['2026-10-22T12:00:00+02:00', [], [], '03:30'];
+        yield 'clocks go back, closing time comes twice' => ['2026-10-22T12:00:00+02:00', [], [], '02:30'];
+        yield 'clocks go forward' => ['2027-03-25T12:00:00+01:00', [], [], '03:30'];
+        // Closed on the Sunday itself: one row reads 02:30 of the next morning on this day, where it is 03:30.
+        yield 'clocks go forward, closing time is skipped' => ['2027-03-25T12:00:00+01:00', [], [7], '02:30'];
+        yield 'clocks go back after a holiday' => ['2026-10-22T12:00:00+02:00', ['2026-10-24'], [], '03:30'];
+    }
+
+    /**
+     * An evening past midnight entered as one row or as two is the same evening.
+     *
+     * @param list<string> $holidays
+     * @param list<int>    $closed
+     */
+    #[DataProvider('nights')]
+    public function testANightInTwoRowsIsTheSameAsInOne(string $now, array $holidays = [], array $closed = [], string $closes = '02:00'): void
+    {
+        $one = $two = [];
+        foreach (range(1, 7) as $weekday) {
+            $one[] = $two[] = [$weekday, '06:00', '10:00'];
+            if (!\in_array($weekday, $closed, true)) {
+                $one[] = [$weekday, '17:40', $closes];
+                $two[] = [$weekday % 7 + 1, '00:00', $closes];
+                $two[] = [$weekday, '17:40', '24:00'];
+            }
+        }
+        $answers = [];
+        foreach ([$one, $two] as $hours) {
+            $times = self::times($holidays, $now, $hours);
+            $answer = [];
+            for ($day = self::day(substr($now, 0, 10))->modify('-1 day'), $last = $day->modify('+6 days'); $day <= $last; $day = $day->modify('+1 day')) {
+                $date = $day->format('Y-m-d');
+                $answer[$date] = array_map(static fn (\DateTimeImmutable $start): string => $start->format(\DATE_ATOM), $times->ofDay($day));
+                for ($minute = 0; $minute < 1440; $minute += 10) {
+                    $clock = \sprintf('%02d:%02d', intdiv($minute, 60), $minute % 60);
+                    $wish = $times->moment($day, $clock);
+                    $answer[$date . ' ' . $clock] = [$wish->format(\DATE_ATOM), $times->at($wish)->value, $times->dayOf($wish)->format('Y-m-d'), $times->holdUntil($wish)->format(\DATE_ATOM)];
+                }
+                // Also what no wish means, like the second 02:30.
+                for ($start = $day->getTimestamp(), $end = $day->modify('+1 day')->getTimestamp(); $start < $end; $start += 600) {
+                    $moment = $day->setTimestamp($start);
+                    $answer[$moment->format(\DATE_ATOM)] = [$times->at($moment)->value, $times->dayOf($moment)->format('Y-m-d')];
+                }
+            }
+            $answers[] = $answer;
+        }
+
+        self::assertSame($answers[0], $answers[1]);
     }
 
     /**

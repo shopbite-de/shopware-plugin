@@ -831,6 +831,43 @@ await agree('a closed day', CLOSED, [0, undefined, undefined])
 await agree('a holiday', PUBLIC, [3, '00:00', '01:00'])
 await agree('clocks go forward', SPRING, [16, '00:00', '23:30'])
 await agree('clocks go back', AUTUMN, [18, '00:00', '23:30'])
+// A night entered as one row or as two is the same one, for guests and for the staff.
+const weekBefore = sql(`SELECT LOWER(HEX(id)), day_of_week, opening_time, closing_time FROM shopbite_business_hour WHERE sales_channel_id = UNHEX('${A}')`).split('\n').map((row) => row.split('\t'))
+const everyDay = [1, 2, 3, 4, 5, 6, 7]
+const NIGHTS = { 'one row': [...everyDay.map((day) => [day, '06:00', '10:00']), ...everyDay.map((day) => [day, '17:30', '02:00'])] }
+NIGHTS['two rows'] = [...everyDay.flatMap((day) => [[day, '00:00', '02:00'], [day, '06:00', '10:00'], [day, '17:30', '24:00']])]
+const dayAfter = (day) => new Date(new Date(`${day}T12:00:00Z`).getTime() + 86400_000).toISOString().slice(0, 10)
+const nightly = {}
+for (const [name, rows] of Object.entries(NIGHTS)) {
+  sql(`DELETE FROM shopbite_business_hour WHERE sales_channel_id = UNHEX('${A}')`)
+  await openings(rows)
+  nightly[name] = {}
+  // An ordinary day, a holiday, the day after it, and both nights in which the clock is changed.
+  for (const day of [CLOSED, PUBLIC, dayAfter(PUBLIC), SPRING, AUTUMN]) {
+    for (const time of quarters) {
+      const { wished, options, reason } = (await options_(day, time)).json
+      nightly[name][`${day} ${time} options`] = [wished, reason, options]
+      const instant = moments(day, time)[0]
+      if (instant === undefined) continue
+      const sent = await ask(instant)
+      nightly[name][`${day} ${time} request`] = [sent.status, sent.json.day, sent.json.startsAt, sent.json.tables, sent.meta?.wished, sent.meta?.options]
+      if (sent.status === 201) sql(`DELETE FROM shopbite_reservation WHERE id = UNHEX('${idOf(sent.json.code)}')`)
+      const entered = await enter(instant)
+      nightly[name][`${day} ${time} entry`] = [entered.status, entered.code, entered.json.day, entered.json.startsAt]
+      if (entered.status === 201) sql(`DELETE FROM shopbite_reservation WHERE id = UNHEX('${entered.json.id}')`)
+    }
+    nightly[name][`${day} free times`] = await freeTimes(`day=${day}&people=2`)
+    nightly[name][`${day} day`] = (await desk('GET', `${base}?day=${day}`)).json.days
+  }
+}
+// The openings of a day come in the order of their rows, which have random ids here.
+const inOrder = (answer) => JSON.stringify(answer, (key, value) => (key === 'services' ? [...value].sort((a, b) => a.opensAt.localeCompare(b.opensAt)) : value))
+const differ = Object.keys(nightly['one row']).filter((key) => inOrder(nightly['one row'][key]) !== inOrder(nightly['two rows'][key]))
+equal(`a night in two rows: ${Object.keys(nightly['one row']).length} answers as in one row`, differ.slice(0, 5).map((key) => [key, nightly['one row'][key], nightly['two rows'][key]]), [])
+equal('a night in two rows: 00:30 is in the night of the wished day', nightly['two rows'][`${CLOSED} 00:30 options`][2].map(({ day, startsAt }) => [day, startsAt.slice(0, 16)]), [[CLOSED, `${dayAfter(CLOSED)}T00:30`]])
+sql(`DELETE FROM shopbite_business_hour WHERE sales_channel_id = UNHEX('${A}')`)
+await openings(weekBefore.map(([, day, opens, closes]) => [Number(day), opens, closes]))
+
 for (const tableId of [T1, T2, T3]) equal('a full evening: filled by the staff', (await enter(at(TWICE, '18:00'), { tableIds: [tableId], people: 2 })).status, 201)
 await agree('a full evening', TWICE, [7, '12:00', '21:00'])
 const full = (await options_(TWICE, '18:30')).json

@@ -8,7 +8,7 @@ use ShopBite\BusinessHour\OpeningHours;
 
 /**
  * Whether guests can come at a moment, and to which day the visit belongs. The day is the one its
- * service opened, as for orders: 00:30 in Friday's 18:00–02:00 is Friday's, and so it is when the
+ * service opened: 00:30 in Friday's 18:00–02:00 is Friday's, and so it is when the
  * hours are entered as two rows (18:00–24:00 and 00:00–02:00 the next day).
  *
  * First match, top down:
@@ -24,6 +24,7 @@ use ShopBite\BusinessHour\OpeningHours;
  *
  * - The visit itself may last beyond closing time: when to stop taking guests is up to the staff.
  * - Row 1 is not "in the past": the staff also enters guests who are already there.
+ * - A night in two rows is one service (OpeningHours::ownServices()), whatever is said about it.
  * - A holiday closes the services that begin on it, to their end after midnight. One that began the
  *   day before still runs into it.
  * - The length of a visit is real minutes, opening hours are what the clock on the wall shows.
@@ -62,7 +63,7 @@ final readonly class VisitTime
         $isInHolidayService = false;
         foreach ([$day->modify('-1 day'), $day] as $serviceDay) {
             $closing = [];
-            foreach ($hours->services($serviceDay) as [$opens, $closes]) {
+            foreach ($hours->ownServices($serviceDay) as [$opens, $closes]) {
                 if ($startsAt >= $opens && $startsAt < $closes) {
                     $closing[] = $closes;
                 }
@@ -84,7 +85,7 @@ final readonly class VisitTime
     public static function starts(OpeningHours $hours, \DateTimeImmutable $day): array
     {
         $starts = [];
-        foreach ($hours->services($day) as [$opens, $closes]) {
+        foreach ($hours->ownServices($day) as [$opens, $closes]) {
             // Quarter hours of the clock on the wall are those of the timestamp in every time zone of today.
             for ($start = $opens->getTimestamp(); $start < $closes->getTimestamp(); $start = 900 * (intdiv($start, 900) + 1)) {
                 $starts[] = $start;

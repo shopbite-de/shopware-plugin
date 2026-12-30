@@ -306,7 +306,7 @@ final readonly class ReservationBook
             'holiday' => $hours->isHoliday($day),
             'services' => array_map(
                 static fn (array $service): array => ['opensAt' => $service[0]->format(\DATE_ATOM), 'closesAt' => $service[1]->format(\DATE_ATOM)],
-                $hours->services($day),
+                $hours->ownServices($day),
             ),
         ];
     }
