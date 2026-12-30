@@ -50,12 +50,17 @@ const token = async (username, password) => {
   })
   return (await response.json()).access_token
 }
-const client = (bearer) => async (method, path, body) => {
+// Renews its token: it is valid for ten minutes, and a run can take longer.
+const client = (bearer, renew) => async (method, path, body, isAgain = false) => {
   const response = await fetch(`${URL}/api/${path}`, {
     method,
     headers: { authorization: `Bearer ${bearer}`, accept: 'application/json', 'content-type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
+  if (response.status === 401 && renew && !isAgain) {
+    bearer = await renew()
+    return client(bearer, renew)(method, path, body, true)
+  }
   const text = await response.text()
   // A fatal error of PHP is HTML: a failed check, not the end of the run.
   let json = null
@@ -64,6 +69,7 @@ const client = (bearer) => async (method, path, body) => {
   } catch {}
   return { status: response.status, json, code: json?.errors?.[0]?.code, meta: json?.errors?.[0]?.meta }
 }
+const signIn = async (username, password) => client(await token(username, password), () => token(username, password))
 const seen = (answer) => [answer.status, answer.code]
 
 // Days and times in Berlin, the default time zone of a sales channel.
@@ -76,7 +82,7 @@ const at = (day, time) => `${day}T${time}:00${berlin(new Date(`${day}T12:00:00Z`
 const weekday = (day) => new Date(`${day}T12:00:00Z`).getUTCDay() || 7
 const minutesAgo = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString()
 
-const admin = client(await token(process.env.ADMIN_USER ?? 'admin', process.env.ADMIN_PASSWORD ?? 'shopware'))
+const admin = await signIn(process.env.ADMIN_USER ?? 'admin', process.env.ADMIN_PASSWORD ?? 'shopware')
 const [A, B] = (await admin('POST', 'search/sales-channel', { limit: 2, sort: [{ field: 'name', order: 'DESC' }] })).json.data.map((channel) => channel.id)
 const base = `_action/shopbite/reservations/${A}`
 
@@ -98,7 +104,7 @@ await admin('POST', '_action/sync', [
 const staff = async (name, role, branch) => {
   const username = `${name}-${randomBytes(3).toString('hex')}`
   const out = console_(`shopbite:staff:create ${username} --role=${role} --branch=${branch} --name="${name} Test" --generate-password`)
-  return client(await token(username, /Password: (\S+)/.exec(out)[1]))
+  return signIn(username, /Password: (\S+)/.exec(out)[1])
 }
 const manager = await staff('Manager', 'management', A)
 const desk = await staff('Desk', 'personal', A)
