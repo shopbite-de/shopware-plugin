@@ -579,7 +579,7 @@ With `off` and `book` all four answer 409 `SHOPBITE__RESERVATIONS_OFF`. Whether 
 | Field | |
 | --- | --- |
 | `attemptId` | 20 to 64 characters `A-Z a-z 0-9 _ -`, **random** (e.g. a UUID): whoever has it gets the code of the reservation. Made once per form and sent again with every retry |
-| `people` | |
+| `people` | as in the options |
 | `startsAt` | as in the option |
 | `roomId` | optional, `room.id` of the option. If the table is gone, another one of this room at the same time is taken |
 | `name` | 1 to 100 characters |
