@@ -233,6 +233,7 @@ Moments in a request are ISO 8601 **with an offset** (else 400); seconds are cut
 - `reservations`: `off` (default), `book` (the staff keeps the book) or `online` (guests can ask for a table, too). For the staff `online` is like `book`. More values may follow; treat an unknown one as `book`.
 - `features`: what this version can do beyond the first one (1.18.0): `freeTimes`, `walkIn`, the steps `restore` and `resume`, and `requests`: the value `online`, the five settings for it, `GET /requests` and the steps `confirm` and `decline`. Only while `reservations` is not `off`. More names may follow, ignore unknown ones.
 - `durations`: how long a visit takes by number of people, 1 to 10 steps with ascending `upToPeople`, the last one with `null` for everybody else; 15 to 720 minutes. A change counts for new entries, and for a reservation whose number of people is changed afterwards. The values above are the default.
+- With `book` this answer has, compared with version 1.19.0, only `requests` in `features` and the five settings for guests in addition. With `off` it is as before.
 - `deleteAfterDays`: 1 to 365, default 30. See [Deletion](#deletion).
 - What guests can ask for online, only in the answer while `reservations` is not `off`:
 
@@ -316,14 +317,14 @@ Every answer about a reservation has this shape:
 A reservation that a guest asked for online has one more field, others do not have it:
 
 ```json
-"request": {"holdUntil": "2027-01-02T18:30:00+01:00", "cancelledBy": null}
+"request": {"holdUntil": "2027-01-02T18:30:00+01:00", "cancelledBy": null, "sameNumber": 0}
 ```
 
-`holdUntil` is the end of the hold time while it is `requested` or `expired`, else `null`. `cancelledBy` is `guest` or `staff` once it is `cancelled`.
+`holdUntil` is the end of the hold time while it is `requested` or `expired`, else `null`. `cancelledBy` is `guest` or `staff` once it is `cancelled`. `sameNumber` is how many **other** entries of [the requests](#requests) have the same telephone number, `null` when it is neither `requested` nor `expired`. Anybody can send any number, so more than 0 is a hint to call back, not a reason to refuse. Numbers are compared in full with their country code; one that starts with a single 0 counts as German (`030 1234567` is `+49 30 1234567`).
 
 ### Requests
 
-`GET /requests` answers `{"timeZone": "Europe/Berlin", "reservations": [...]}` with the reservations that are `requested`, and those that are `expired` while their visit has not begun, because the staff can still say yes. The one whose hold time ends last comes first; at most 100, and requests are never cut off, because a restaurant has at most 20 of them at a time. The other states are in the list of their day.
+`GET /requests` answers `{"timeZone": "Europe/Berlin", "truncated": false, "reservations": [...]}` with the reservations that are `requested`, and those that are `expired` while their visit has not begun, because the staff can still say yes. First the `requested` ones, the one whose hold time ends next at the top, then the `expired` ones, the next visit at the top. At most 100; `truncated` is `true` when there are more. Only `expired` ones can be missing, because a restaurant has at most 20 `requested` ones at a time. The other states are in the list of their day.
 
 ### The reservations of a day
 
@@ -462,7 +463,7 @@ A request of a guest. Every other step is 409 for these three states, and `confi
 | `decline` | `declined` | `declined`, until the visit begins | same |
 | `move`, `change` | as for `confirmed`; it stays `requested` | 409 | 409 |
 
-The end of the hold time changes no `revision`: an answer that arrives a second late is carried out as a late one, if it can be. A `requested` reservation that is moved to an earlier time holds its table until 30 minutes before the new start at the latest (until the new start, if the restaurant is open for less than 30 minutes from now until then).
+The end of the hold time changes no `revision`: an answer that arrives a second late is carried out as a late one, if it can be. A `requested` reservation that is moved to an earlier time holds its table until 30 minutes before the new start at the latest (until the new start, if the restaurant is open for less than 30 minutes until then, or if that moment has passed). Moved to a start that has passed, it is `expired` at once: confirm it first, then move it.
 
 | Step | `confirmed` | `seated` | `seated`, freed | `no_show` | `cancelled` |
 | --- | --- | --- | --- | --- | --- |
@@ -588,7 +589,7 @@ So a restaurant that is overrun goes back to `book`, and whoever has asked alrea
 | `people` | as in the options |
 | `startsAt` | as in the option |
 | `roomId` | optional, `room.id` of the option. If the table is gone, another one of this room at the same time is taken |
-| `name` | 1 to 100 characters |
+| `name` | 1 to 100 characters, at least one of them visible |
 | `phone` | up to 40 characters: digits, spaces and `+ ( ) / . -`, at least 7 digits |
 | `note` | optional, up to 200 characters. Do not ask for health data such as allergies |
 
@@ -635,11 +636,10 @@ Both take `{"code": "..."}` and answer 200:
 | --- | --- | --- |
 | calls of the four routes by one client | 60 a minute | 429 |
 | requests by one client that could get a table | 3 in 10 minutes, 10 a day | 429 |
-| unanswered requests with one telephone number | 2 | 409, reason `tooManyRequests` |
 | unanswered requests of a restaurant | 20 | 409, reason `tooManyRequests` |
 | tables held by unanswered requests at one time | half of the active ones, rounded up | 409, the time is `taken` |
 
-So requests in masses, from however many clients, leave half of the tables to the staff and to guests who call. Requests that are declined, expired or cancelled do not count.
+So requests in masses, from however many clients, leave half of the tables to the staff and to guests who call. Requests that are declined, expired or cancelled do not count. The telephone number is no limit: no answer to a guest depends on it, and the staff sees `sameNumber`.
 
 The first two are limits of Shopware's rate limiter, `shopbite_reservation_ask`, `shopbite_reservation_send` and `shopbite_reservation_send_daily`. A shop changes them in its own `config/packages/shopware.yaml` below `shopware.api.rate_limiter`.
 

@@ -40,7 +40,7 @@ use Symfony\Component\Clock\NativeClock;
  * | 4 | a larger group than online, or MAX_OPEN requests are unanswered    | 409, please call            |
  * | 5 | the time is not offered, or no table is free                       | 409 with the times that are |
  * | 6 | the client has sent too many (GuestLimits)                         | 429                         |
- * | 7 | under the lock 1 to 5 again; MAX_OPEN_PER_PHONE unanswered requests with this number | 409, please call |
+ * | 7 | under the lock 1 to 5 again                                        | as above                    |
  * | 8 | the best table of the room that was offered                        | 201, and the answer names it |
  *
  * - A restaurant goes back to `book` when it is overrun. Whoever has asked already still has to see
@@ -48,8 +48,10 @@ use Symfony\Component\Clock\NativeClock;
  * - Rows 1 to 5 come first without the lock: a request that cannot succeed neither makes the staff
  *   wait nor uses up what the client may send.
  * - Row 7 is where two guests meet. Whoever comes second gets another table of the same room at the
- *   same time, or the times that are left. The number is checked only here, after the limit, and
- *   answered like a full desk, so nobody can try out which numbers have asked for a table.
+ *   same time, or the times that are left.
+ * - No answer depends on the telephone number: anybody can send any number, so it must neither say
+ *   whether that number has asked for a table nor keep its owner out. The staff sees how many
+ *   requests have the same one (Reservation::$sameNumber).
  * - The times in a refusal are found after the lock is released.
  */
 final readonly class GuestDesk
@@ -57,7 +59,6 @@ final readonly class GuestDesk
     /** Unanswered requests of one restaurant. */
     public const int MAX_OPEN = 20;
 
-    private const int MAX_OPEN_PER_PHONE = 2;
 
     private const int MAX_OPTIONS = 4;
     private const int MINUTES_BETWEEN = 30;
@@ -131,7 +132,7 @@ final readonly class GuestDesk
         self::assertOnline($settings);
 
         $reason = null;
-        if (\count($this->store->phonesOfRequests($salesChannelId, $this->clock->now())) < self::MAX_OPEN
+        if ($this->store->countRequests($salesChannelId, $this->clock->now()) < self::MAX_OPEN
             && $this->place($salesChannelId, $settings, $this->times($salesChannelId, $timeZone, $settings, $context), $entry) !== null) {
             $this->limits->send($address);
             // Read before the lock like for an entry of the staff, and slow enough to stay out of it.
@@ -144,9 +145,7 @@ final readonly class GuestDesk
                 }
                 self::assertOnline($settings);
                 $now = $this->clock->now();
-                $phones = $this->store->phonesOfRequests($salesChannelId, $now);
-                $ofThisPhone = array_filter($phones, static fn (string $phone): bool => Entry::isSamePhone($phone, (string) $entry->phone));
-                if (\count($phones) >= self::MAX_OPEN || \count($ofThisPhone) >= self::MAX_OPEN_PER_PHONE) {
+                if ($this->store->countRequests($salesChannelId, $now) >= self::MAX_OPEN) {
                     return self::TOO_MANY;
                 }
                 $times = new GuestTimes($hours, $timeZone, $settings, $now);
@@ -191,26 +190,42 @@ final readonly class GuestDesk
      */
     public function cancel(string $salesChannelId, #[\SensitiveParameter] string $code, Context $context): array
     {
-        $this->settingsWhenOn($salesChannelId);
+        $settings = $this->settingsWhenOn($salesChannelId);
         $id = $this->idOf($code);
         $timeZone = $this->timeZone($salesChannelId);
+        $now = $this->clock->now();
+        // Without the lock first: the staff waits for it, and most repetitions change nothing.
+        $reservation = $this->existing($salesChannelId, $id, $settings, $now);
+        if (!self::canCancel($reservation, $timeZone, $now)) {
+            return self::shown($reservation, $timeZone, $now);
+        }
 
         return $this->work->run($salesChannelId, function (ReservationSettings $settings) use ($salesChannelId, $timeZone, $id, $context): array {
             self::assertOn($settings);
             $now = $this->clock->now();
             $reservation = $this->existing($salesChannelId, $id, $settings, $now);
-            $decision = ReservationSteps::guestCancels($reservation, $now);
-            if ($decision === StepDecision::Same) {
+            if (!self::canCancel($reservation, $timeZone, $now)) {
                 return self::shown($reservation, $timeZone, $now);
-            }
-            if ($decision !== StepDecision::Apply) {
-                throw new ReservationRefused(ReservationRefused::STEP_NOT_POSSIBLE, ['reservation' => self::shown($reservation, $timeZone, $now)]);
             }
             $this->store->update($id, Step::Cancel, ['cancelled_at' => $now, 'cancelled_by' => Reservation::BY_GUEST, 'hold_until' => null], $now);
             $this->work->transition($id, ReservationStates::ACTION_CANCEL, $context);
 
             return self::shown($this->existing($salesChannelId, $id, $settings, $now), $timeZone, $now);
         }, $context);
+    }
+
+    /**
+     * False when that has happened already.
+     *
+     * @throws ReservationRefused when it is too late
+     */
+    private static function canCancel(Reservation $reservation, \DateTimeZone $timeZone, \DateTimeImmutable $now): bool
+    {
+        return match (ReservationSteps::guestCancels($reservation, $now)) {
+            StepDecision::Apply => true,
+            StepDecision::Same => false,
+            default => throw new ReservationRefused(ReservationRefused::STEP_NOT_POSSIBLE, ['reservation' => self::shown($reservation, $timeZone, $now)]),
+        };
     }
 
     /**
@@ -237,7 +252,7 @@ final readonly class GuestDesk
         if ($people > $this->largestGroup($settings, $tables)) {
             return self::nothing($timeZone, $people, self::GROUP);
         }
-        if (\count($this->store->phonesOfRequests($salesChannelId, $this->clock->now())) >= self::MAX_OPEN) {
+        if ($this->store->countRequests($salesChannelId, $this->clock->now()) >= self::MAX_OPEN) {
             return self::nothing($timeZone, $people, self::TOO_MANY);
         }
 

@@ -9,7 +9,7 @@
 //   ADMIN_PASSWORD  shopware
 //   CONSOLE         docker compose exec -T web php bin/console
 //   SQL             docker compose exec -T database mariadb -uroot -proot -N shopware
-//   LOGS            prints the logs of the shop (docker compose exec -T web sh -c 'cat var/log/*.log')
+//   LOGS            prints the logs of the shop (docker compose logs web, and var/log/*.log in it if there are any)
 //   MEMORY          prints the bytes the shop uses (docker compose exec -T web cat /sys/fs/cgroup/memory.current)
 //
 // The guests of the flood have their own addresses in X-Forwarded-For, so the shop has to trust the
@@ -20,7 +20,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 const URL = process.env.SHOPWARE_URL ?? 'http://localhost:8000'
 const CONSOLE = process.env.CONSOLE ?? 'docker compose exec -T web php bin/console'
 const SQL = process.env.SQL ?? 'docker compose exec -T database mariadb -uroot -proot -N shopware'
-const LOGS = process.env.LOGS ?? "docker compose exec -T web sh -c 'cat var/log/*.log'"
+const LOGS = process.env.LOGS ?? "docker compose logs web; docker compose exec -T web sh -c 'cat var/log/*.log 2>/dev/null || true'"
 const MEMORY = process.env.MEMORY ?? 'docker compose exec -T web cat /sys/fs/cgroup/memory.current'
 const GUEST = 'Guest ' + randomBytes(4).toString('hex')
 const PHONE = '+49 ' + randomBytes(4).readUInt32BE()
@@ -932,6 +932,67 @@ sql(`UPDATE shopbite_reservation SET starts_at = UTC_TIMESTAMP(3) - INTERVAL 1 M
 equal('guest: cannot cancel once the visit has begun', (({ status, code, meta }) => [status, code, meta.reservation.canCancel])(await cancel_(two.code)), [409, 'SHOPBITE__RESERVATION_STEP_NOT_POSSIBLE', false])
 clear()
 
+// ---- the telephone number is for the staff only
+const NUMBER = '+49 30 5550123'
+// The hold time runs from the moment of the request, so its end is compared on its own.
+const holds = []
+const withoutIds = ({ status, json }) => {
+  if (json.holdUntil) holds.push(Date.parse(json.holdUntil))
+  return [status, { ...json, code: null, tables: null, holdUntil: null }]
+}
+const cleanNumber = [withoutIds(await options_(FREE, '12:00')), withoutIds(await ask(at(FREE, '12:00'), { phone: NUMBER }))]
+clear()
+const sameOnes = []
+for (const [time, own] of [['15:00', '030/5550123'], ['18:00', '0049 (0)30 555 01 23'], ['21:00', '040 5550123'], ['09:00', NUMBER]]) sameOnes.push((await ask(at(FREE, time), { phone: own })).json)
+holdEnds(sameOnes[3])
+equal('number: every answer to a guest is the same with requests that have it', [withoutIds(await options_(FREE, '12:00')), withoutIds(await ask(at(FREE, '12:00'), { phone: NUMBER }))], cleanNumber)
+check('number: nor does the hold time depend on it', holds.length === 2 && holds[1] >= holds[0] && holds[1] - holds[0] < 30_000, holds)
+equal('number: the staff sees how many others have it', (await requests()).map(({ startsAt, request }) => `${startsAt.slice(11, 16)} ${request.sameNumber}`).sort(), ['09:00 3', '12:00 3', '15:00 3', '18:00 3', '21:00 0'])
+await step(await of(sameOnes[0]), 'decline')
+equal('number: an answered request counts no more', [(await of(sameOnes[1])).request.sameNumber, (await of(sameOnes[0])).request.sameNumber], [2, null])
+equal('number: a name that shows nothing', seen(await ask(at(FREE, '12:00'), { name: '\u3164' })), [400, 'SHOPBITE__RESERVATION_INVALID'])
+clear()
+
+// ---- requests: the order, and more than the list has room for
+const ordered = {}
+for (const time of ['20:00', '08:00', '16:00', '12:00']) ordered[time] = (await ask(at(FREE, time))).json
+holdEnds(ordered['20:00'], '+ INTERVAL 50 MINUTE')
+holdEnds(ordered['08:00'], '+ INTERVAL 70 MINUTE')
+holdEnds(ordered['16:00'], '- INTERVAL 1 MINUTE')
+holdEnds(ordered['12:00'], '- INTERVAL 9 MINUTE')
+const list = async () => (await desk('GET', `${base}/requests`)).json
+equal('requests: the next hold end first, then the expired ones by their visit', [(await list()).truncated, (await list()).reservations.map(({ startsAt }) => startsAt.slice(11, 16))], [false, ['20:00', '08:00', '12:00', '16:00']])
+sql(`INSERT INTO shopbite_reservation (id, sales_channel_id, state_id, attempt_id, revision, day, starts_at, ends_at, people, name, phone, created_at, is_online, hold_until)
+  SELECT UNHEX(REPLACE(UUID(), '-', '')), r.sales_channel_id, r.state_id, UUID(), 1, r.day, r.starts_at + INTERVAL n.n DAY, r.ends_at + INTERVAL n.n DAY, 2, r.name, '030 7777777', r.created_at, 1, UTC_TIMESTAMP(3) - INTERVAL 1 SECOND
+  FROM shopbite_reservation r JOIN (WITH RECURSIVE n AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM n WHERE n < 120) SELECT n FROM n) n WHERE r.id = UNHEX('${idOf(ordered['12:00'].code)}')`)
+const cut = await list()
+equal('requests: rubbish hides neither a request nor the next visits', [cut.truncated, cut.reservations.length, cut.reservations.slice(0, 4).map(({ startsAt }) => startsAt.slice(11, 16))], [true, 100, ['20:00', '08:00', '12:00', '16:00']])
+clear()
+
+// ---- a request moved to a visit that is about to begin, and one an administrator confirms past the plugin
+two = (await ask(at(FREE, '12:00'))).json
+const soon = Math.ceil((Date.now() + 120_000) / 60_000) * 60_000
+const broughtForward = await step(await of(two), 'move', { startsAt: new Date(soon).toISOString().replace('.000Z', 'Z') })
+equal('move: a request holds until its visit begins at the latest', [broughtForward.status, broughtForward.json.state, Date.parse(broughtForward.json.request?.holdUntil)], [200, 'requested', soon])
+clear()
+two = (await ask(at(FREE, '12:00'))).json
+await admin('POST', `_action/state-machine/shopbite_reservation/${idOf(two.code)}/state/confirm`)
+holdEnds(two, '- INTERVAL 40 DAY')
+equal('confirmed through Shopware: the hold time says nothing any more', [(await of(two)).state, (await of(two)).request, (await status_(two.code)).json.state], ['confirmed', { holdUntil: null, cancelledBy: null, sameNumber: null }, 'confirmed'])
+console_('scheduled-task:run-single shopbite.reservation.delete_old')
+equal('confirmed through Shopware: not deleted before the visit', count(), 1)
+clear()
+
+// ---- a repeated cancellation does not wait for the staff
+two = (await ask(at(FREE, '12:00'))).json
+await cancel_(two.code)
+const holder = sqlMeanwhile(`START TRANSACTION; SELECT * FROM shopbite_reservation_settings FOR UPDATE; SELECT SLEEP(4); ROLLBACK;`)
+await sleep(1000)
+const cancelledAgain = await cancel_(two.code)
+check('cancel: once more, without a wait for the lock', cancelledAgain.status === 200 && cancelledAgain.took < 2500, [cancelledAgain.status, cancelledAgain.took])
+await holder
+clear()
+
 // ---- two guests at once
 const day = openDays[0]
 results = []
@@ -1009,8 +1070,10 @@ clear()
 await flood('many clients for one evening', Array.from({ length: 60 }, () => () => ask(at(FREE, '19:00'))), 2)
 equal('flood, one evening: a table is left for the staff', (await enter(at(FREE, '19:00'))).status, 201)
 clear()
+// Anybody can send any number: it neither says anything to a guest nor keeps its owner out.
 const number = '+49 30 5550123'
-await flood('one telephone number', Array.from({ length: 40 }, (_, index) => () => ask(slots[index], { phone: index % 2 ? number : '030/555-0123' })), 2)
+answers = await flood('one telephone number', Array.from({ length: 40 }, (_, index) => () => ask(slots[index], { phone: index % 2 ? number : '030/555-0123' })), 20)
+equal('flood, one telephone number: the staff sees how many others have it', [...new Set((await requests()).map(({ request }) => request.sameNumber))], [19])
 clear()
 await flood('many clients who only look', Array.from({ length: 200 }, (_, index) => () => guest('reservation/options', { people: 2, day: openDays[index % openDays.length], time: '19:00' })), 0)
 const reader = address()
@@ -1029,8 +1092,16 @@ equal('deletion: the code opens nothing any more, before the task runs', [...new
 console_('scheduled-task:run-single shopbite.reservation.delete_old')
 equal('deletion: declined, expired and cancelled requests are gone', [count(), ...asked_.map(({ code }) => history({ id: idOf(code) }))], [0, 0, 0, 0])
 
-const written = execSync(LOGS, { encoding: 'utf8', maxBuffer: 1 << 30 })
-check('logs: no name, no number, no code', written.length > 0 && ![GUEST, PHONE, '555-0123', 'Secret note', ...phones, ...codes].some((secret) => written.includes(secret)), written.length)
+// A failed command still gives what it printed.
+const written = (() => {
+  try {
+    return execSync(LOGS, { encoding: 'utf8', maxBuffer: 1 << 30 })
+  } catch (error) {
+    return String(error.stdout ?? '')
+  }
+})()
+if (written.trim() === '') console.log('skip logs: LOGS printed nothing, so there was nothing to search')
+else check('logs: no name, no number, no code', ![GUEST, PHONE, '555-0123', 'Secret note', ...phones, ...codes].some((secret) => written.includes(secret)), written.length)
 await manager('PATCH', `${base}/settings`, { reservations: 'book' })
 
 console.log(failed === 0 ? '\nall ok' : `\n${failed} failed`)

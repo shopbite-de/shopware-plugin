@@ -129,6 +129,9 @@ class RequestBodiesTest extends TestCase
     {
         yield 'guessable attempt' => [['attemptId' => 'attempt-1'], 'attemptId'];
         yield 'no name' => [['name' => ' '], 'name'];
+        foreach (['Hangul filler' => "\u{3164}", 'fillers and marks' => "\u{115F}\u{FFA0} \u{0301}", 'empty braille' => "\u{2800}", 'zero width' => "\u{200B}\u{2060}"] as $what => $nothing) {
+            yield 'a name that shows nothing: ' . $what => [['name' => $nothing], 'name'];
+        }
         yield 'no number' => [['phone' => null], 'phone'];
         yield 'short number' => [['phone' => '012 345'], 'phone'];
         yield 'text as number' => [['phone' => 'call me 0301234567'], 'phone'];
@@ -146,6 +149,13 @@ class RequestBodiesTest extends TestCase
         self::assertStringStartsWith($field . ' ', self::refused(static fn (): Entry => Entry::byGuest([...self::GUEST, ...$change]))->getMessage());
     }
 
+    public function testNamesOfEveryScript(): void
+    {
+        foreach (['Ayşe Yılmaz', '김민준', 'Нина', 'محمد', "O'Neill", 'X'] as $name) {
+            self::assertSame($name, Entry::byGuest([...self::GUEST, 'name' => $name])->name);
+        }
+    }
+
     public function testTheAttemptOfAGuestIsStoredAsAHashThatNoStaffEntryCanName(): void
     {
         $entry = Entry::byGuest(self::GUEST);
@@ -156,9 +166,13 @@ class RequestBodiesTest extends TestCase
 
     public function testOneTelephoneNumberInEveryWriting(): void
     {
-        self::assertTrue(Entry::isSamePhone('+49 30 1234567', '030/1234567'));
-        self::assertTrue(Entry::isSamePhone('0049 (0)30 123-45-67', '030 1234567'));
-        self::assertFalse(Entry::isSamePhone('030 1234567', '030 1234568'));
+        foreach (['030/1234567', '+49 (0)30 1234567', '0049 (0)30 123-45-67', '(030) 1234567', '49 30 1234567'] as $written) {
+            self::assertSame('49301234567', Entry::normalPhone($written), $written);
+        }
+        // Another area code, another country, one more digit.
+        foreach (['040 1234567', '+43 30 1234567', '030 1234567-1'] as $other) {
+            self::assertNotSame('49301234567', Entry::normalPhone($other), $other);
+        }
     }
 
     /**

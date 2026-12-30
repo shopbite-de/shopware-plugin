@@ -66,6 +66,17 @@ final readonly class RequestFields
         return $this->optionalText($field, $maxLength) ?? throw $this->invalid($field, 'must not be empty.');
     }
 
+    /**
+     * A text() of which something is to be seen: Unicode counts the Hangul fillers as letters and the
+     * empty Braille pattern as a symbol.
+     */
+    public function visibleText(string $field, int $maxLength): string
+    {
+        $value = $this->text($field, $maxLength);
+
+        return preg_match('/[^\p{C}\p{Z}\p{M}\x{115F}\x{1160}\x{3164}\x{FFA0}\x{2800}]/u', $value) === 1 ? $value : throw $this->invalid($field, 'must not be empty.');
+    }
+
     public function optionalText(string $field, int $maxLength): ?string
     {
         $value = $this->values[$field] ?? '';

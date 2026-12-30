@@ -157,12 +157,15 @@ final readonly class ReservationBook
     {
         $settings = $this->settingsWhenOn($salesChannelId);
         $now = $this->clock->now();
+        // One more than the answer has, to know whether there are more.
+        $reservations = $this->store->unanswered($salesChannelId, self::MAX_UNANSWERED + 1, $settings->keptSince($now), $now);
 
         return [
             'timeZone' => $timeZone->getName(),
+            'truncated' => \count($reservations) > self::MAX_UNANSWERED,
             'reservations' => array_map(
                 static fn (Reservation $reservation): array => $reservation->toArray($timeZone, $now),
-                $this->store->unanswered($salesChannelId, self::MAX_UNANSWERED, $settings->keptSince($now), $now),
+                \array_slice($reservations, 0, self::MAX_UNANSWERED),
             ),
         ];
     }
@@ -415,9 +418,10 @@ final readonly class ReservationBook
         // The time it has is not checked again: a holiday entered later must not keep the table fixed.
         if ($hours !== null && ReservationSteps::isNewTime($reservation, $request)) {
             $changes = [...$changes, 'day' => VisitTime::dayOf($hours, $timeZone, $startsAt, $endsAt, $now), 'starts_at' => $startsAt];
-            // A move by the staff never makes a request expire at once: too late for the rule, it stays.
+            // Half an hour before the visit can be over already. The start of the visit is always the end.
             $latest = new GuestTimes($hours, $timeZone, $settings, $now)->latestHold($startsAt);
-            if ($reservation->holdUntil > $latest && $latest > $now) {
+            $latest = $latest > $now ? $latest : $startsAt;
+            if ($reservation->holdUntil > $latest) {
                 $changes['hold_until'] = $latest;
             }
         }
