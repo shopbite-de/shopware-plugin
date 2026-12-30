@@ -243,7 +243,7 @@ for (const [name, path, body, head] of [
   equal(`${name} and two changes at the same moment, ${ROUNDS} rounds`, outcomes, { revived: 0, refused: [] })
 }
 
-// Changes in a loop until the login has ended. Up to 6.7.13.0 Shopware saves with a REPLACE, which locks in
+// Changes in a loop until the login has ended. Before 6.7.14.0 Shopware saves with a REPLACE, which locks in
 // another order than the end of a login: these rounds meet the deadlocks.
 for (const [name, end] of [
   ['reset by e-mail', (guest) => {

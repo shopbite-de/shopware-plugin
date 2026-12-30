@@ -105,11 +105,12 @@ final class EndedLoginContextPersister extends SalesChannelContextPersister
     }
 
     /**
-     * This locks the key of the customer, then the row. A save holds the row and, up to Shopware 6.7.13.0
+     * This locks the key of the customer, then the row. A save holds the row and, before Shopware 6.7.14.0
      * (`REPLACE`), then needs the key: a deadlock, which the database ends by refusing this statement. Not
      * avoided by another order in `save()`, because `replace()` (logout, login) and `delete()` lock the row
      * first and would meet it instead. Tried again it is safe: one statement, the same result.
-     * When every try fails, the error reaches the request.
+     * When every try fails, the error reaches the request: the new password is already stored then and the
+     * old login still lives, so the guest has to repeat the reset.
      */
     #[\Override]
     public function revokeAllCustomerTokens(string $customerId, string ...$preserveTokens): void
