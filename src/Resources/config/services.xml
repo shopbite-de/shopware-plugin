@@ -295,6 +295,13 @@
             <argument type="service" id=".inner"/>
         </service>
 
+        <!-- A context change that began before a login ended does not bring the login back -->
+        <service id="ShopBite\Login\EndedLoginContextPersister"
+                 decorates="Shopware\Core\System\SalesChannel\Context\SalesChannelContextPersister">
+            <argument type="service" id=".inner"/>
+            <argument type="service" id="Doctrine\DBAL\Connection"/>
+        </service>
+
         <!-- Names the configured main variant in the answer of /store-api/product/{id} -->
         <service id="ShopBite\Product\SalesChannel\MainVariantProductDetailRoute"
                  decorates="Shopware\Core\Content\Product\SalesChannel\Detail\ProductDetailRoute">
