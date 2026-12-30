@@ -182,6 +182,8 @@ The reservation book of a restaurant: rooms, tables and reservations that the st
 
 The plugin decides, the client only shows: which table is free, which one fits best, what is within the opening hours and which step is possible.
 
+After an update of the plugin run `bin/console plugin:update ShopBitePlugin` as soon as the new code is in place: until then the new columns are missing, and the staff's list of a day answers 500.
+
 ### Routes
 
 Admin API, all below `/api/_action/shopbite/reservations/{salesChannelId}`. Ids are 32 hexadecimal characters in lower case.

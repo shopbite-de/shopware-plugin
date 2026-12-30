@@ -129,7 +129,7 @@ class RequestBodiesTest extends TestCase
     {
         yield 'guessable attempt' => [['attemptId' => 'attempt-1'], 'attemptId'];
         yield 'no name' => [['name' => ' '], 'name'];
-        foreach (['Hangul filler' => "\u{3164}", 'fillers and marks' => "\u{115F}\u{FFA0} \u{0301}", 'empty braille' => "\u{2800}", 'zero width' => "\u{200B}\u{2060}"] as $what => $nothing) {
+        foreach (['Hangul filler' => "\u{3164}", 'fillers and marks' => "\u{115F}\u{FFA0} \u{0301}", 'empty braille' => "\u{2800}", 'blank musical and Egyptian signs' => "\u{1D159}\u{13441}", 'zero width' => "\u{200B}\u{2060}"] as $what => $nothing) {
             yield 'a name that shows nothing: ' . $what => [['name' => $nothing], 'name'];
         }
         yield 'no number' => [['phone' => null], 'phone'];
@@ -166,9 +166,12 @@ class RequestBodiesTest extends TestCase
 
     public function testOneTelephoneNumberInEveryWriting(): void
     {
-        foreach (['030/1234567', '+49 (0)30 1234567', '0049 (0)30 123-45-67', '(030) 1234567', '49 30 1234567'] as $written) {
+        foreach (['030/1234567', '+49 (0)30 1234567', '0049 (0)30 123-45-67', '(030) 1234567', '49 30 1234567', '+49 030 1234567', '+49 (030) 1234567', '0049 030 1234567', '+49 0 30 1234567', '+49 (0 30) 1234567', '+49( 0 )30 1234567'] as $written) {
             self::assertSame('49301234567', Entry::normalPhone($written), $written);
         }
+        // Numbers in Italy keep their zero.
+        self::assertSame('39061234567', Entry::normalPhone('+39 06 1234567'));
+        self::assertSame('39061234567', Entry::normalPhone('0039 06 1234567'));
         // Another area code, another country, one more digit.
         foreach (['040 1234567', '+43 30 1234567', '030 1234567-1'] as $other) {
             self::assertNotSame('49301234567', Entry::normalPhone($other), $other);

@@ -76,11 +76,14 @@ final readonly class Entry
         $isInternational = preg_match('/^\s*(\+|00)/', $phone) === 1;
         $digits = self::digits($isInternational ? str_replace('(0)', '', $phone) : $phone);
 
-        return match (true) {
+        $normal = match (true) {
             str_starts_with($digits, '00') => substr($digits, 2),
             !$isInternational && str_starts_with($digits, '0') => '49' . substr($digits, 1),
             default => $digits,
         };
+
+        // +49 030: the zero belongs to calls within Germany. Other countries keep theirs, like Italy.
+        return (string) preg_replace('/^490/', '49', $normal);
     }
 
     private static function digits(string $phone): string
