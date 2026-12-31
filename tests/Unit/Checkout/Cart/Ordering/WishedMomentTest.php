@@ -126,7 +126,8 @@ class WishedMomentTest extends TestCase
         yield 'tomorrow is a holiday' => ['2026-11-20 20:00', '2026-11-21 00:30', 0, self::TODAY, ['2026-11-21']];
         yield 'tomorrow night, within its lead time after midnight' => ['2026-11-19 20:00', '2026-11-21 00:10', 1, self::LATER];
         yield 'after midnight' => ['2026-11-21 00:10', '2026-11-21 01:00', 0, self::TODAY];
-        yield 'a holiday closes its own row only' => ['2026-11-19 20:00', '2026-11-21 01:00', 2, self::LATER, ['2026-11-20']];
+        yield 'a holiday closes both rows' => ['2026-11-19 20:00', '2026-11-21 01:00', 2, OrderingWindow::WISH_HOLIDAY, ['2026-11-20']];
+        yield 'after midnight, last night was a holiday' => ['2026-11-21 00:10', '2026-11-21 01:00', 2, OrderingWindow::WISH_HOLIDAY, ['2026-11-20']];
     }
 
     /**
@@ -306,7 +307,7 @@ class WishedMomentTest extends TestCase
         yield '3: open from 06:30' => ['2026-11-18 12:00', '2026-11-19 07:00', 30, [[4, '06:30', '12:00']], '2026-11-19T05:30:00+01:00'];
         yield '3: lead time of four hours' => ['2026-11-18 12:00', '2026-11-19 10:00', 240, $aroundTheClock, '2026-11-19T05:00:00+01:00'];
         yield '3: lead time of a day, the evening before' => ['2026-11-18 12:00', '2026-11-20 00:00', 1440, [[4, '00:00', '24:00']], '2026-11-18T23:00:00+01:00'];
-        yield '3: after midnight, the day before is a holiday' => ['2026-11-18 12:00', '2026-11-21 00:30', 30, [[5, '18:00', '24:00'], [6, '00:00', '01:30']], '2026-11-20T23:00:00+01:00', ['2026-11-20']];
+        yield '3: after midnight, an opening of its own after a holiday' => ['2026-11-18 12:00', '2026-11-21 00:30', 30, [[5, '18:00', '23:00'], [6, '00:00', '01:30']], '2026-11-20T23:00:00+01:00', ['2026-11-20']];
         yield '3: the clock goes back, real minutes' => ['2026-10-24 12:00', '2026-10-25 03:30', 30, [[7, '00:00', '05:00']], '2026-10-25T02:00:00+01:00'];
         yield '3: the clock goes forward, real minutes' => ['2027-03-27 12:00', '2027-03-28 03:30', 30, [[7, '00:00', '05:00']], '2027-03-28T01:00:00+01:00'];
 

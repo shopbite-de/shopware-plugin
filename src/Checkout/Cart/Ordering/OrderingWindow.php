@@ -11,19 +11,14 @@ use ShopBite\Holiday\HolidayCollection;
 /**
  * Whether an order can be placed now, by the rule of the storefront's delivery
  * time selection: not on a holiday (whole days in the shop's time zone), and
- * only while a service interval of today ends no earlier than now plus the
- * delivery time. An order before opening is for later today and allowed.
- *
- * Unlike the storefront, intervals that close at or after midnight
- * (closing time <= opening time, e.g. 18:00–02:00) run into the next day.
+ * only while a service of today, or of last night, ends no earlier than now
+ * plus the delivery time. An order before opening is for later today and allowed.
  * A few minutes of grace cover the time a customer spends in the checkout.
  *
  * With a wished moment (`shopbiteWishedAt`) decide() is asked instead, and now
  * only says what is past, what is today and what is too soon. The day of a
  * moment is the day its service opened: 00:30 in Friday's 18:00–02:00 is
- * Friday's. A service up to 24:00 goes on in one that opens at 00:00 the next
- * day, as the storefront joins them, unless it opened at 00:00 itself. First
- * match, top down:
+ * Friday's, see the second table. First match, top down:
  *
  * | # | wished moment                                   | decision                      |
  * | - | ----------------------------------------------- | ----------------------------- |
@@ -44,14 +39,30 @@ use ShopBite\Holiday\HolidayCollection;
  * | 11 | a holiday                                      | WISH_HOLIDAY                  |
  * | 12 | else                                           | WISH_CLOSED                   |
  *
+ * The hours after midnight, with or without a wished moment (services:
+ * OpeningHours::ownServices()). Night: 18:00–02:00 on Friday, or the same in two
+ * rows, 18:00–24:00 on Friday and 00:00–02:00 on Saturday. Own row: 00:00–02:00
+ * on Saturday when Friday is closed, or closes before 24:00. All day: 00:00–24:00
+ * on both days.
+ *
+ * | # | hours   | holiday  | 00:30 on Saturday is | an order for it                      |
+ * | - | ------- | -------- | -------------------- | ------------------------------------ |
+ * | A | night   | none     | Friday's             | taken                                |
+ * | B | night   | Friday   | Friday's             | refused, before and after midnight   |
+ * | C | night   | Saturday | Friday's             | taken up to midnight, refused after  |
+ * | D | own row | none     | Saturday's           | taken                                |
+ * | E | own row | Friday   | Saturday's           | taken                                |
+ * | F | own row | Saturday | Saturday's           | refused, before and after midnight   |
+ * | G | all day | none     | Saturday's           | taken                                |
+ * | H | all day | Friday   | Saturday's           | taken                                |
+ * | I | all day | Saturday | Saturday's           | refused, before and after midnight   |
+ *
  * - A moment in two services is accepted when one of them takes it, else the
  *   earlier one gives the reason.
- * - A holiday closes the opening hours that begin on it, to their end after
- *   midnight. Hours entered as two rows (18:00–24:00 and 00:00–01:30 the next
- *   day) are closed only up to midnight: the second row begins the day after.
- *   Hours that began the day before still run into it, but only for orders
- *   placed before midnight: on a holiday nothing is taken for today (3), as without a
- *   wished moment.
+ * - A holiday closes the services that begin on it, to their end after midnight
+ *   (B). One that began the day before still runs into it, but only for orders
+ *   placed before midnight (C): on a holiday nothing is taken for today (3), as
+ *   without a wished moment.
  * - Row 2 leaves the grace to a lead time below GRACE_MINUTES: such an order
  *   may be wished for up to a few minutes ago.
  * - Today starts at opening time, a later day at opening plus lead time: the
@@ -59,10 +70,12 @@ use ShopBite\Holiday\HolidayCollection;
  * - The grace is only for today, where the first possible time moves on while
  *   the guest is in the checkout. The times of a later day stand still, and one
  *   that has become today at midnight is an order of today.
- * - Now counts without its seconds, as in the storefront.
+ * - Now counts without its seconds, as in the storefront. Without a wished
+ *   moment it counts with them: the last minute is over a few seconds earlier.
  * - Clock changes: lead times are real minutes, opening hours are what the
  *   clock on the wall shows. A closing time that comes twice is the second one,
- *   an opening time the first; one that is skipped is as much later.
+ *   an opening time the first; one that is skipped is as much later. Only on the
+ *   day itself: 02:30 on the morning after it is 02:30.
  */
 final readonly class OrderingWindow
 {
@@ -104,12 +117,12 @@ final readonly class OrderingWindow
 
         $earliest = $now->setTimestamp($now->getTimestamp() + 60 * ($this->deliveryMinutes - self::GRACE_MINUTES));
 
-        // Yesterday's intervals count only as far as they run past midnight.
+        // Yesterday's services count only as far as they run past midnight.
         foreach ([$today->modify('-1 day'), $today] as $day) {
             if ($day < $today && $this->hours->isHoliday($day)) {
                 continue;
             }
-            foreach ($this->hours->intervals($day) as [, $end]) {
+            foreach ($this->hours->ownServices($day) as [, $end]) {
                 if ($end >= $earliest) {
                     return null;
                 }
@@ -137,7 +150,7 @@ final readonly class OrderingWindow
         $refusal = null;
         foreach ([$day->modify('-1 day'), $day] as $serviceDay) {
             $daysAhead = self::daysBetween($today, $serviceDay);
-            foreach ($this->hours->services($serviceDay) as [$opens, $closes]) {
+            foreach ($this->hours->ownServices($serviceDay) as [$opens, $closes]) {
                 if ($wishedAt < $opens || $wishedAt > $closes) {
                     continue;
                 }
