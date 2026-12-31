@@ -14,12 +14,13 @@ use ShopBite\Holiday\HolidayCollection;
  * Every day passed in is midnight in the shop's time zone.
  *
  * - A row that closes at or before its opening time runs into the next day.
- * - A row up to 24:00 goes on in one that opens at 00:00 the next day (services()). Whether that
- *   second row is an opening of the next day as well: for orders it is (services()), for table
- *   reservations it is not (ownServices()).
+ * - A row up to 24:00 goes on in one that opens at 00:00 the next day, which is then no opening
+ *   of the next day (ownServices()).
  * - Opening hours are what the clock on the wall shows. A closing time that comes twice when the
- *   clock is set back is the second one (services()), an opening time the first; one that is
- *   skipped is as much later.
+ *   clock is set back is the second one, an opening time the first; one that is skipped is as much
+ *   later. That is a matter of the day the time is on: hours that open on the Sunday of a clock
+ *   change and close at 02:30 close at 02:30 on Monday. A row with no time left in it (02:00-03:00
+ *   when that hour is skipped) is left out.
  */
 final readonly class OpeningHours
 {
@@ -48,13 +49,12 @@ final readonly class OpeningHours
     }
 
     /**
-     * The openings of a day as a guest sees them: one up to 24:00 lasts as long
-     * as the one that goes on from 00:00 on the next day. That one is also in the list of its own
-     * day, see ownServices().
+     * The openings of a day, one up to 24:00 as long as the row that goes on from 00:00 on the next
+     * day. That row is also in the list of its own day, so everybody else asks ownServices().
      *
      * @return list<array{\DateTimeImmutable, \DateTimeImmutable}>
      */
-    public function services(\DateTimeImmutable $day): array
+    private function services(\DateTimeImmutable $day): array
     {
         $midnight = $day->modify('+1 day')->setTime(0, 0);
         $services = [];
@@ -73,9 +73,9 @@ final readonly class OpeningHours
     }
 
     /**
-     * The openings of a day without a row from 00:00 in which only the evening before goes on, also
-     * when that evening is a holiday. So a night is the same whether it is entered as one row
-     * (18:00-02:00) or as two (18:00-24:00 and 00:00-02:00 the next day).
+     * The openings of a day as a guest sees them, without a row from 00:00 in which only the evening
+     * before goes on, also when that evening is a holiday. So a night is the same whether it is
+     * entered as one row (18:00-02:00) or as two (18:00-24:00 and 00:00-02:00 the next day).
      *
      * | the row of this day | the day before                              | an opening of this day |
      * | ------------------- | ------------------------------------------- | ---------------------- |
@@ -151,10 +151,12 @@ final readonly class OpeningHours
 
     /**
      * The rows of a day, each to its closing time, also after midnight. Unreadable rows are left out.
+     * Whether a row runs past midnight is read from its times, not from the moments they are on this
+     * day, and its closing time is looked up on the day it closes: a clock change moves neither.
      *
      * @return list<array{\DateTimeImmutable, \DateTimeImmutable}>
      */
-    public function intervals(\DateTimeImmutable $day): array
+    private function intervals(\DateTimeImmutable $day): array
     {
         $dayOfWeek = (int) $day->format('N');
         $intervals = [];
@@ -162,21 +164,25 @@ final readonly class OpeningHours
             if ($businessHour->getDayOfWeek() !== $dayOfWeek) {
                 continue;
             }
-            $start = $this->at($day, $businessHour->getOpeningTime());
-            $end = $this->at($day, $businessHour->getClosingTime());
-            if ($start === null || $end === null) {
+            $opens = self::minutes($businessHour->getOpeningTime());
+            $closes = self::minutes($businessHour->getClosingTime());
+            if ($opens === null || $closes === null) {
                 continue;
             }
-            if ($end <= $start) {
-                $end = $end->modify('+1 day');
+            $start = $day->setTime(0, $opens);
+            $end = ($closes <= $opens ? $day->modify('+1 day') : $day)->setTime(0, $closes);
+            if ($start < $end) {
+                $intervals[] = [$start, $end];
             }
-            $intervals[] = [$start, $end];
         }
 
         return $intervals;
     }
 
-    private function at(\DateTimeImmutable $day, string $time): ?\DateTimeImmutable
+    /**
+     * Minutes since midnight on the clock, up to 24:00.
+     */
+    private static function minutes(string $time): ?int
     {
         if (preg_match(self::TIME_PATTERN, $time, $match) !== 1) {
             return null;
@@ -187,6 +193,6 @@ final readonly class OpeningHours
             return null;
         }
 
-        return $day->setTime($hours, $minutes);
+        return 60 * $hours + $minutes;
     }
 }

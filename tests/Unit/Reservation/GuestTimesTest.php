@@ -150,8 +150,7 @@ class GuestTimesTest extends TestCase
         yield 'clocks go back' => ['2026-10-22T12:00:00+02:00', [], [], '03:30'];
         yield 'clocks go back, closing time comes twice' => ['2026-10-22T12:00:00+02:00', [], [], '02:30'];
         yield 'clocks go forward' => ['2027-03-25T12:00:00+01:00', [], [], '03:30'];
-        // Closed on the Sunday itself: one row reads 02:30 of the next morning on this day, where it is 03:30.
-        yield 'clocks go forward, closing time is skipped' => ['2027-03-25T12:00:00+01:00', [], [7], '02:30'];
+        yield 'clocks go forward, closing time is skipped' => ['2027-03-25T12:00:00+01:00', [], [], '02:30'];
         yield 'clocks go back after a holiday' => ['2026-10-22T12:00:00+02:00', ['2026-10-24'], [], '03:30'];
     }
 
