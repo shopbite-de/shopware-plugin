@@ -57,6 +57,9 @@ use ShopBite\Holiday\HolidayCollection;
  * | H | all day | Friday   | Saturday's           | taken                                |
  * | I | all day | Saturday | Saturday's           | refused, before and after midnight   |
  *
+ * - Any row up to 24:00 that began after 00:00 makes the next day's row from
+ *   00:00 its own, a daytime row too: open around the clock in two rows (00:00–12:00
+ *   and 12:00–24:00) is a night, so a holiday also closes the next morning (B).
  * - A moment in two services is accepted when one of them takes it, else the
  *   earlier one gives the reason.
  * - A holiday closes the services that begin on it, to their end after midnight
