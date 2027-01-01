@@ -13,18 +13,27 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\UsesClass;
 use PHPUnit\Framework\TestCase;
 use ShopBite\Reservation\Deletion\DeleteOldReservationsTask;
+use ShopBite\Reservation\Entry;
+use ShopBite\Reservation\Reservation;
 use ShopBite\Reservation\ReservationRefused;
 use ShopBite\Reservation\ReservationSettings;
 use ShopBite\Reservation\ReservationStore;
+use ShopBite\Reservation\TableUse;
 
 #[CoversClass(ReservationStore::class)]
+#[UsesClass(Entry::class)]
+#[UsesClass(Reservation::class)]
 #[UsesClass(ReservationRefused::class)]
+#[UsesClass(TableUse::class)]
 #[UsesClass(DeleteOldReservationsTask::class)]
 #[UsesClass(ReservationSettings::class)]
 class ReservationStoreTest extends TestCase
 {
     private const string CHANNEL = '0190000000007000800000000000b001';
     private const string ID = '0190000000007000800000000000c001';
+
+    /** The column "ends it early" of states(); tests/EndToEnd/reservations.mjs runs it in a database. */
+    private const string ENDED = "LEAST(r.ends_at, COALESCE(CASE WHEN s.technical_name IN ('cancelled', 'declined') THEN r.cancelled_at WHEN s.technical_name IN ('requested', 'expired') THEN r.hold_until END, r.ends_at))";
 
     public function testTheLockIsTheFirstStatementOfTheTransaction(): void
     {
@@ -105,9 +114,87 @@ class ReservationStoreTest extends TestCase
             $connection = new FakeConnection(static fn (): null => null);
             $read(new ReservationStore($connection));
 
-            self::assertStringContainsString("AND LEAST(r.ends_at, COALESCE(r.cancelled_at, CASE WHEN s.technical_name IN ('requested', 'expired') THEN r.hold_until END, r.ends_at)) >= :keptSince", $connection->statements[0]);
+            self::assertStringContainsString('AND ' . self::ENDED . ' >= :keptSince', $connection->statements[0]);
             self::assertSame('2027-01-02 11:00:00.000', $connection->parameters[0]['keptSince']);
         }
+    }
+
+    /**
+     * What a stored field says in which state. Everywhere else it is left from an earlier state:
+     * Shopware's own state route changes the state and nothing else.
+     *
+     * | state     | ends it early | freed_at | cancelled_by | hold_until |
+     * | --------- | ------------- | -------- | ------------ | ---------- |
+     * | requested | hold_until    | -        | -            | counts     |
+     * | expired   | hold_until    | -        | -            | counts     |
+     * | declined  | cancelled_at  | -        | -            | -          |
+     * | cancelled | cancelled_at  | -        | counts       | -          |
+     * | confirmed | -             | -        | -            | -          |
+     * | seated    | -             | counts   | -            | -          |
+     * | no_show   | -             | -        | -            | -          |
+     *
+     * @return iterable<string, array{string, bool, bool, bool}> state, then the last three columns
+     */
+    public static function states(): iterable
+    {
+        yield 'requested' => ['requested', false, false, true];
+        yield 'expired' => ['expired', false, false, true];
+        yield 'declined' => ['declined', false, false, false];
+        yield 'cancelled' => ['cancelled', false, true, false];
+        yield 'confirmed' => ['confirmed', false, false, false];
+        yield 'seated' => ['seated', true, false, false];
+        yield 'no_show' => ['no_show', false, false, false];
+    }
+
+    #[DataProvider('states')]
+    public function testAFieldLeftFromAnEarlierStateSaysNothing(string $state, bool $isFreed, bool $isCancelledBy, bool $isHeld): void
+    {
+        $now = new \DateTimeImmutable('2027-01-02T12:00:00Z');
+        $connection = new FakeConnection(static fn (string $sql): ?array => str_contains($sql, 'SELECT r.*') ? [[
+            'id' => hex2bin(self::ID),
+            'revision' => '3',
+            'last_step' => null,
+            'state' => $state,
+            'day' => '2027-01-02',
+            'starts_at' => '2027-01-02 19:00:00.000',
+            'ends_at' => '2027-01-02 21:00:00.000',
+            'freed_at' => '2027-01-02 11:00:00.000',
+            'people' => '2',
+            'name' => 'Anna Muster',
+            'phone' => null,
+            'note' => null,
+            'is_online' => '1',
+            'hold_until' => '2027-01-02 13:00:00.000',
+            'cancelled_at' => '2027-01-02 11:00:00.000',
+            'cancelled_by' => 'guest',
+            'created_at' => '2027-01-01 00:00:00.000',
+        ]] : null);
+        $reservation = new ReservationStore($connection)->find(self::CHANNEL, self::ID, $now, $now);
+
+        self::assertNotNull($reservation);
+        self::assertSame([$isFreed, $isCancelledBy, $isHeld], [$reservation->freedAt !== null, $reservation->cancelledBy !== null, $reservation->holdUntil !== null]);
+    }
+
+    public function testATableIsFreedOnlyWhileItsGuestsAreSeated(): void
+    {
+        $from = new \DateTimeImmutable('2027-01-02T19:30:00Z');
+        foreach (['seated' => false, 'confirmed' => true] as $state => $isTaken) {
+            $connection = new FakeConnection(static fn (): array => [[
+                'table_id' => 't',
+                'reservation_id' => self::ID,
+                'state' => $state,
+                'starts_at' => '2027-01-02 19:00:00.000',
+                'ends_at' => '2027-01-02 21:00:00.000',
+                'freed_at' => '2027-01-02 19:10:00.000',
+            ]]);
+            [$use] = new ReservationStore($connection)->tableUses(self::CHANNEL, $from, $from->modify('+2 hours'), null, $from);
+
+            self::assertSame($isTaken, $use->takes($from, $from->modify('+2 hours')), $state);
+        }
+
+        $connection = new FakeConnection(static fn (): null => null);
+        new ReservationStore($connection)->upcoming(self::CHANNEL, $from);
+        self::assertStringContainsString("LEAST(r.ends_at, COALESCE(CASE WHEN s.technical_name = 'seated' THEN r.freed_at END, r.ends_at)) > :now", $connection->statements[0]);
     }
 
     public function testReservationsTakeTablesAndRequestsOnlyWhileTheirHoldTimeRuns(): void
@@ -147,7 +234,7 @@ class ReservationStoreTest extends TestCase
         $deleted = new ReservationStore($connection)->deleteEndedBefore(self::CHANNEL, new \DateTimeImmutable('2027-01-02T12:00:00Z'), 200);
 
         self::assertSame(2, $deleted);
-        self::assertStringContainsString("LEAST(r.ends_at, COALESCE(r.cancelled_at, CASE WHEN s.technical_name IN ('requested', 'expired') THEN r.hold_until END, r.ends_at)) < :keptSince LIMIT 200", $connection->statements[0]);
+        self::assertStringContainsString(self::ENDED . ' < :keptSince LIMIT 200', $connection->statements[0]);
         self::assertSame([
             'DELETE FROM state_machine_history WHERE referenced_id IN (:ids) AND entity_name = :entity',
             'DELETE FROM shopbite_reservation WHERE id IN (:ids)',
