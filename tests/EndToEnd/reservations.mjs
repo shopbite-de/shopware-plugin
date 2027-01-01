@@ -13,18 +13,22 @@
 //   LOGS            prints the logs of the shop (docker compose logs web, and var/log/*.log in it if there are any)
 //                   The check of the logs needs the log level `error` in the shop (MONOLOG_LOG_LEVEL): at `debug`
 //                   Shopware itself logs names and mail addresses.
+//                   It should print the log of the worker too.
+//   PUSH            http://localhost:8749, the stand-in for the push services: push-service.mjs says how to start it.
+//                   Needs a worker and the scheduler that run. Empty: the messages to guests are skipped.
 //   MEMORY          prints the bytes the shop uses (docker compose exec -T web cat /sys/fs/cgroup/memory.current)
 //
 // The guests of the flood have their own addresses in X-Forwarded-For, so the shop has to trust the
 // address the script comes from (TRUSTED_PROXIES).
 import { execSync, spawn } from 'node:child_process'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createDecipheriv, createECDH, createPublicKey, hkdfSync, randomBytes, randomUUID, verify } from 'node:crypto'
 
 const URL = process.env.SHOPWARE_URL ?? 'http://localhost:8000'
 const CONSOLE = process.env.CONSOLE ?? 'docker compose exec -T web php bin/console'
 const SQL = process.env.SQL ?? 'docker compose exec -T database mariadb -uroot -proot -N shopware'
 const LOGS = process.env.LOGS ?? "docker compose logs web; docker compose exec -T web sh -c 'cat var/log/*.log 2>/dev/null || true'"
 const MEMORY = process.env.MEMORY ?? 'docker compose exec -T web cat /sys/fs/cgroup/memory.current'
+const PUSH = process.env.PUSH ?? ''
 const GUEST = 'Guest ' + randomBytes(4).toString('hex')
 const PHONE = '+49 ' + randomBytes(4).readUInt32BE()
 
@@ -137,7 +141,7 @@ equal('off: the settings answer', (await desk('GET', `${base}/settings`)).json, 
 equal('settings: only the management changes them', (await desk('PATCH', `${base}/settings`, { reservations: 'book' })).status, 403)
 equal('settings: a wrong value changes nothing', seen(await manager('PATCH', `${base}/settings`, { reservations: 'book', deleteAfterDays: 0 })), [400, 'SHOPBITE__RESERVATION_INVALID'])
 sql(`DELETE FROM scheduled_task WHERE name = 'shopbite.reservation.delete_old'`)
-equal('settings: switched on', (({ reservations, features }) => [reservations, features])((await manager('PATCH', `${base}/settings`, { reservations: 'book' })).json), ['book', ['freeTimes', 'walkIn', 'restore', 'resume', 'requests']])
+equal('settings: switched on', (({ reservations, features }) => [reservations, features])((await manager('PATCH', `${base}/settings`, { reservations: 'book' })).json), ['book', ['freeTimes', 'walkIn', 'restore', 'resume', 'requests', 'push']])
 equal('settings: switching on makes sure that the deletion is scheduled', sql(`SELECT status FROM scheduled_task WHERE name = 'shopbite.reservation.delete_old'`), 'scheduled')
 const [ROOM, T1, T2, T3] = [id(), id(), id(), id()]
 const table = (tableId, name, minPeople, maxPeople) => ({ id: tableId, name, minPeople, maxPeople, active: true })
@@ -1387,6 +1391,245 @@ const mails = []
   answers = await flood('the account of one client', Array.from({ length: 150 }, (_, index) => () => index % 2 ? mine(laptop, {}, { from: fromOne }) : mineCancel(laptop, id(), { from: fromOne })), 1)
   equal('flood, the account of one client: as many as the limit', [answers.filter(({ status }) => status !== 429).length, (await status_(someone.code)).json.state], [60, 'requested'])
   clear()
+
+  // ---- messages to guests about their table (Web Push)
+  if (!PUSH) console.log('skip messages to guests: PUSH is empty, so there is no stand-in for the push services')
+  else {
+    const PUSH_OFF = [409, 'SHOPBITE__RESERVATION_PUSH_OFF']
+    const TASK = 'shopbite.reservation.push_messages'
+    const arrivals = async () => (await (await fetch(PUSH)).json())
+    const forget = () => fetch(PUSH, { method: 'DELETE' })
+    const until = async (isSo, seconds = 60) => {
+      for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(100)) {
+        const answer = await isSo()
+        if (answer) return answer
+      }
+      return null
+    }
+    const got = (phone_, count_ = 1, seconds) => until(async () => {
+      const own = (await arrivals()).filter(({ endpoint }) => endpoint === phone_.endpoint)
+      return own.length >= count_ && own
+    }, seconds)
+    // A browser: its two keys, and RFC 8291 backwards with nothing but Node.
+    const device = (answer = '201', host = 'fcm.googleapis.com') => {
+      const keys = createECDH('prime256v1')
+      const own = { endpoint: `https://${host}/push/${answer}/${randomBytes(24).toString('base64url')}`, p256dh: keys.generateKeys('base64url'), auth: randomBytes(16).toString('base64url') }
+      secrets.push(own.endpoint, own.endpoint.split('/').at(-1), own.p256dh, own.auth)
+      return Object.defineProperty(own, 'read', { value: (body) => {
+        const bytes = Buffer.from(body, 'base64url')
+        const [salt, sender, record] = [bytes.subarray(0, 16), bytes.subarray(21, 86), bytes.subarray(86)]
+        const input = hkdfSync('sha256', keys.computeSecret(sender), Buffer.from(own.auth, 'base64url'), Buffer.concat([Buffer.from('WebPush: info\0'), keys.getPublicKey(), sender]), 32)
+        const open = createDecipheriv('aes-128-gcm', Buffer.from(hkdfSync('sha256', input, salt, 'Content-Encoding: aes128gcm\0', 16)), Buffer.from(hkdfSync('sha256', input, salt, 'Content-Encoding: nonce\0', 12)))
+        open.setAuthTag(record.subarray(-16))
+        const plain = Buffer.concat([open.update(record.subarray(0, -16)), open.final()]).toString('latin1').replace(/\0*$/, '')
+        return JSON.parse(plain.slice(0, plain.lastIndexOf('\x02')))
+      } })
+    }
+    const secrets = mails
+    const push = async (route, code, own, more = {}, options) => guest(`reservation/push${route}`, { code, endpoint: own.endpoint, ...(route === '/subscribe' ? { p256dh: own.p256dh, auth: own.auth, language: 'de', publicKey } : {}), ...more }, options)
+    const pushMine = (route, token, one, own, more = {}) => guest(`account/reservations/${one}/push${route}`, { endpoint: own.endpoint, ...(route === '/subscribe' ? { p256dh: own.p256dh, auth: own.auth, language: 'en', publicKey } : {}), ...more }, { token })
+    const config = async (channel = A) => (await guest('config', null, { method: 'GET', channel })).json
+    const stored_ = () => sql('SELECT (SELECT COUNT(*) FROM shopbite_reservation_push_subscription), (SELECT COUNT(*) FROM shopbite_reservation_push_message)')
+    const plans = (code) => sql(`SELECT m.kind, m.due_at, m.claimed_at IS NOT NULL FROM shopbite_reservation_push_message m JOIN shopbite_reservation_push_subscription p ON p.id = m.subscription_id WHERE p.reservation_id = UNHEX('${idOf(code)}') ORDER BY m.due_at, m.kind`).split('\n').filter(Boolean).map((row) => row.split('\t'))
+    const round = () => console_(`scheduled-task:run-single ${TASK}`)
+    const utc = (moment) => new Date(moment).toISOString().slice(0, 19).replace('T', ' ')
+    const answered = async (startsAt, own, stepName = 'confirm') => {
+      const { code } = (await ask(startsAt)).json
+      await push('/subscribe', code, own)
+      const done = await step(await of({ code }), stepName)
+      return { code, reservation: done.json }
+    }
+    let publicKey = 'none'
+
+    // Off, as it comes
+    sql(`DELETE FROM scheduled_task WHERE name = '${TASK}'`)
+    const phone1 = device()
+    const silent = (await ask(at(FREE, '12:00'))).json
+    equal('push, off: the setting', (await manager('GET', `${base}/settings`)).json.push, false)
+    equal('push, off: the config of the shop is as before', Object.keys(await config()).includes('reservationPush'), false)
+    equal('push, off: no route offers it', [await push('', silent.code, phone1), await push('/subscribe', silent.code, phone1), await push('/unsubscribe', silent.code, phone1)].map(seen), [PUSH_OFF, PUSH_OFF, PUSH_OFF])
+    await step(await of(silent), 'confirm')
+    equal('push, off: nothing is stored, and there is no task', [stored_(), sql(`SELECT COUNT(*) FROM scheduled_task WHERE name = '${TASK}'`)], ['0\t0', '0'])
+    equal('push: only the management switches it', (await desk('PATCH', `${base}/settings`, { push: true })).status, 403)
+    equal('push: on or off', seen(await manager('PATCH', `${base}/settings`, { push: 1 })), [400, 'SHOPBITE__RESERVATION_INVALID'])
+
+    // On
+    equal('push, on: the setting', (await manager('PATCH', `${base}/settings`, { push: true })).json.push, true)
+    equal('push, on: the task is scheduled', sql(`SELECT status, run_interval FROM scheduled_task WHERE name = '${TASK}'`), 'scheduled\t300')
+    publicKey = (await config()).reservationPush?.publicKey
+    equal('push, on: the config has the public key and nothing else', [Object.keys((await config()).reservationPush), /^[\w-]{87}$/.test(publicKey)], [['publicKey'], true])
+    await admin('PATCH', `_action/shopbite/reservations/${B}/settings`, { reservations: 'book', push: true })
+    const keyOfB = (await config(B)).reservationPush.publicKey
+    check('push, on: another restaurant has another key', keyOfB !== publicKey && keyOfB.length === 87)
+    await admin('PATCH', `_action/shopbite/reservations/${B}/settings`, { push: false })
+    clear()
+
+    // Subscribe, ask, unsubscribe
+    const row = (await ask(at(FREE, '12:00'))).json
+    const on = await push('/subscribe', row.code, phone1)
+    equal('push: subscribed', [on.status, on.json.subscribed, on.json.reservation, on.headers.get('cache-control')], [200, true, (await status_(row.code)).json, 'no-store, private'])
+    equal('push: the same again is the same', [(await push('/subscribe', row.code, phone1)).text, stored_()], [on.text, '1\t0'])
+    equal('push: this device, and another one', [(await push('', row.code, phone1)).json.subscribed, (await push('', row.code, device())).json.subscribed], [true, false])
+    equal('push: the key of another restaurant', (({ status, code, meta }) => [status, code, meta.publicKey])(await push('/subscribe', row.code, phone1, { publicKey: keyOfB })), [409, 'SHOPBITE__RESERVATION_PUSH_KEY_CHANGED', publicKey])
+    equal('push: the reference opens nothing', seen(await status_(on.json.reference)), NOT_FOUND)
+    for (const endpoint of ['https://example.com/x', 'http://fcm.googleapis.com/x', 'https://fcm.googleapis.com:8080/x', 'https://web:8000/x', 'https://127.0.0.1/x', 'https://fcm.googleapis.com@web/x', 'https://fcm.googleapis.com.example.com/x']) {
+      equal(`push: ${endpoint} is refused`, (({ status, code, meta }) => [status, code, meta?.field])(await push('/subscribe', row.code, phone1, { endpoint })), [400, 'SHOPBITE__RESERVATION_INVALID', 'endpoint'])
+    }
+    equal('push: unsubscribed', [(await push('/unsubscribe', row.code, phone1)).json.subscribed, (await push('/unsubscribe', row.code, phone1)).json.subscribed, stored_()], [false, false, '0\t0'])
+    for (let number = 0; number < 6; number++) await push('/subscribe', row.code, device())
+    equal('push: five devices at most', stored_(), '5\t0')
+    const oneClient = address()
+    const many = []
+    for (let number = 0; number < 11; number++) many.push((await push('/subscribe', row.code, device(), {}, { from: oneClient })).status)
+    equal('push: ten new devices of one client in ten minutes', many, [...Array(10).fill(200), 429])
+    clear()
+    equal('push: gone with the reservation', stored_(), '0\t0')
+
+    // In the account
+    const own = (await guest('reservation', wish(at(FREE, '12:00')), { token: laptop })).json
+    const tablet = device('201', 'web.push.apple.com')
+    const inAccount = await pushMine('/subscribe', laptop, idOf(own.code), tablet)
+    equal('push, account: subscribed', [inAccount.status, inAccount.json.subscribed, inAccount.json.reservation], [200, true, (await mineOne(laptop, idOf(own.code))).json])
+    equal('push, account: the code knows the same device', (await push('', own.code, tablet)).json.subscribed, true)
+    const strangers = []
+    for (const route of ['', '/subscribe', '/unsubscribe']) strangers.push(await pushMine(route, ben.token, idOf(own.code), tablet), await pushMine(route, laptop, 'x', tablet), await push(route, 'x'.repeat(43), tablet))
+    equal('push, account: of somebody else, no id, a wrong code', [...new Set(strangers.map(({ status, code }) => `${status} ${code}`))], [NOT_FOUND.join(' ')])
+    equal('push, account: no login', [seen(await pushMine('/subscribe', undefined, idOf(own.code), tablet)), stored_()], [NO_LOGIN, '1\t0'])
+
+    // Confirmed: within a minute, by the worker
+    await forget()
+    const inThen = await of(own)
+    const tapped = Date.now()
+    const yes = (await step(inThen, 'confirm')).json
+    const tookStep = Date.now() - tapped
+    const [first_] = await got(tablet) ?? []
+    console.log(`     push: confirmed in ${tookStep} ms, with the push service after ${first_?.at - tapped} ms`)
+    check('push, confirmed: within a minute of the answer of the staff', first_ && first_.at - tapped < 60_000, first_)
+    equal('push, confirmed: what the service worker gets', tablet.read(first_.body), { version: 1, kind: 'confirmed', state: 'confirmed', date: FREE, time: '12:00', language: 'en', reference: inAccount.json.reference })
+    const [, jwt, k] = /^vapid t=([\w.-]+), ?k=([\w-]+)$/.exec(first_.headers.authorization)
+    const signer = createPublicKey({ format: 'jwk', key: { kty: 'EC', crv: 'P-256', x: Buffer.from(publicKey, 'base64url').subarray(1, 33).toString('base64url'), y: Buffer.from(publicKey, 'base64url').subarray(33).toString('base64url') } })
+    const claims = JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url'))
+    equal('push, confirmed: signed by the restaurant for this push service', [k, verify('sha256', jwt.split('.').slice(0, 2).join('.'), { key: signer, dsaEncoding: 'ieee-p1363' }, Buffer.from(jwt.split('.')[2], 'base64url')), claims.aud], [publicKey, true, 'https://web.push.apple.com'])
+    const ttl = (Date.parse(at(FREE, '12:00')) - tapped) / 1000
+    equal('push, confirmed: the headers', [first_.method, first_.headers['content-encoding'], first_.headers.urgency, first_.headers.topic, Math.abs(Number(first_.headers.ttl) - ttl) < 60], ['POST', 'aes128gcm', 'high', inAccount.json.reference, true])
+    const dayBefore = at(inDays(5), '12:00')
+    equal('push, confirmed: both reminders are planned', plans(own.code).slice(-2).map(([kind, due, isOut]) => [kind, due.slice(0, 19), isOut]), [['reminder24', utc(dayBefore), '0'], ['reminder2', utc(Date.parse(at(FREE, '12:00')) - 7200_000), '0']])
+
+    // Moved
+    await forget()
+    const other_ = (await step(yes, 'move', { startsAt: at(FREE, '14:30') })).json
+    equal('push, moved: the new time', tablet.read((await got(tablet))?.[0].body), { version: 1, kind: 'moved', state: 'confirmed', date: FREE, time: '14:30', language: 'en', reference: inAccount.json.reference })
+    equal('push, moved: the reminders follow', plans(own.code).filter(([, , isOut]) => isOut === '0').map(([, due]) => due.slice(0, 19)), [utc(at(inDays(5), '14:30')), utc(Date.parse(at(FREE, '12:30')))])
+
+    // The reminders, with their moment brought here
+    const due = (code, kind, seconds) => sql(`UPDATE shopbite_reservation_push_message m JOIN shopbite_reservation_push_subscription p ON p.id = m.subscription_id SET m.due_at = UTC_TIMESTAMP(3) - INTERVAL ${seconds} SECOND, m.valid_until = UTC_TIMESTAMP(3) + INTERVAL ${1800 - seconds} SECOND WHERE m.kind = '${kind}' AND p.reservation_id = UNHEX('${idOf(code)}')`)
+    await forget()
+    round()
+    await sleep(3000)
+    equal('push, reminders: none before its moment', (await arrivals()).length, 0)
+    due(own.code, 'reminder24', 10)
+    round()
+    round()
+    equal('push, reminders: the day before', tablet.read((await got(tablet))?.[0].body), { version: 1, kind: 'reminder24', state: 'confirmed', date: FREE, time: '14:30', language: 'en', reference: inAccount.json.reference })
+    due(own.code, 'reminder2', 1801)
+    round()
+    await sleep(3000)
+    equal('push, reminders: once, and not half an hour late', (await arrivals()).length, 1)
+    due(own.code, 'reminder2', 10)
+    await mineCancel(laptop, idOf(own.code))
+    round()
+    await sleep(3000)
+    equal('push, reminders: none for a cancelled table', [(await arrivals()).length, other_.state], [1, 'confirmed'])
+    clear()
+
+    // Declined, and nothing else
+    await forget()
+    const phone2 = device()
+    await answered(at(FREE, '12:00'), phone2, 'decline')
+    equal('push, declined', (({ kind, state, language }) => [kind, state, language])(phone2.read((await got(phone2))?.[0].body)), ['declined', 'declined', 'de'])
+    const phone3 = device('201', 'updates.push.services.mozilla.com')
+    const quiet = await answered(at(FREE, '15:00'), phone3)
+    await got(phone3)
+    for (const [stepName, more] of [['change', { people: 1, name: GUEST, note: 'Secret note' }], ['cancel', {}], ['restore', {}]]) await step(await of(quiet), stepName, more)
+    await sleep(3000)
+    equal('push: another number of people, cancelled by the staff, restored: no message', (await arrivals()).filter(({ endpoint }) => endpoint === phone3.endpoint).length, 1)
+    clear()
+
+    // What the push service says
+    const [gone, busy, moved_, slow, long] = ['410', '429-3-once', '307', 'slow', 'long'].map((answer) => device(answer))
+    const all = (await ask(at(FREE, '12:00'))).json
+    for (const one of [gone, busy, moved_, slow, long]) await push('/subscribe', all.code, one)
+    await forget()
+    const before = Date.now()
+    await step(await of(all), 'confirm')
+    const waited = Date.now() - before
+    check('push: the staff does not wait for a push service that says nothing', waited < 3000, waited)
+    equal('push, 429: asked again after the time it names', await (async () => {
+      const both = await got(busy, 2, 90)
+      return both && both[1].at - both[0].at >= 3000
+    })(), true)
+    await got(long, 1, 60)
+    await sleep(12_000)
+    const answers_ = (await arrivals()).filter(({ endpoint }) => [gone, moved_, slow, long].some((one) => one.endpoint === endpoint))
+    equal('push: every other answer is final, and a redirect is not followed', [answers_.length, (await arrivals()).some(({ endpoint }) => endpoint.endsWith('/redirected'))], [4, false])
+    equal('push, 410: the subscription is deleted, the others stay', [(await push('', all.code, gone)).json.subscribed, (await push('', all.code, slow)).json.subscribed, stored_().split('\t')[0]], [false, true, '4'])
+    clear()
+
+    // Several workers at once
+    await forget()
+    const crowd = []
+    for (let hour = 8; hour < 20; hour += 2) crowd.push(device())
+    const consumers = Promise.all([1, 2, 3].map(() => new Promise((resolve) => spawn(`${CONSOLE} messenger:consume async --time-limit=15`, { shell: true, stdio: 'ignore' }).on('close', resolve))))
+    await sleep(3000)
+    for (const [index, one] of crowd.entries()) await answered(at(FREE, clock(8 + 2 * index)), one)
+    await Promise.all(crowd.map((one) => got(one)))
+    round()
+    await consumers
+    equal('push: four workers and the task at once: each message once', (await arrivals()).map(({ endpoint }) => endpoint).sort(), crowd.map(({ endpoint }) => endpoint).sort())
+    clear()
+
+    // Without the worker's message the task finds it. And what is over goes.
+    await forget()
+    const phone4 = device()
+    const last = await answered(at(FREE, '12:00'), phone4)
+    await got(phone4)
+    sql(`UPDATE shopbite_reservation_push_message SET claimed_at = NULL, attempts = 0 WHERE kind = 'confirmed'`)
+    round()
+    equal('push: what the queue has lost is sent by the task', (await got(phone4, 2))?.length, 2)
+    sql(`UPDATE shopbite_reservation SET starts_at = starts_at - INTERVAL 8 DAY, ends_at = ends_at - INTERVAL 8 DAY WHERE id = UNHEX('${idOf(last.code)}')`)
+    round()
+    equal('push: after the visit the subscription is deleted, the reservation stays', [stored_(), count()], ['0\t0', 1])
+    clear()
+
+    // Nobody else sees it
+    const end = (await ask(at(FREE, '12:00'))).json
+    await push('/subscribe', end.code, phone1)
+    for (const entity of ['push-subscription', 'push-message']) equal(`push: Shopware does not know shopbite-reservation-${entity}`, (await admin('POST', `search/shopbite-reservation-${entity}`, {})).status, 404)
+    check('push: the staff sees nothing of it', !JSON.stringify((await requests())).includes('googleapis') && !JSON.stringify((await manager('GET', `${base}/settings`)).json).includes(publicKey))
+
+    // The migration again, and after one that broke off
+    const pushSchema = () => ['push_subscription', 'push_message', 'settings'].map((name) => sql(`SHOW CREATE TABLE shopbite_reservation_${name}`))
+    const pushBefore = [pushSchema(), stored_()]
+    const pushAgain = () => {
+      sql("DELETE FROM migration WHERE class LIKE '%ReservationPush'")
+      console_('database:migrate ShopBitePlugin --all')
+    }
+    pushAgain()
+    equal('push, migration: a second run changes nothing', [pushSchema(), stored_()], pushBefore)
+    sql('DROP TABLE shopbite_reservation_push_message; DROP TABLE shopbite_reservation_push_subscription')
+    pushAgain()
+    equal('push, migration: a run that broke off is finished', [pushSchema(), stored_()], [pushBefore[0], '0\t0'])
+
+    // Off again
+    await push('/subscribe', end.code, phone1)
+    await manager('PATCH', `${base}/settings`, { push: false })
+    equal('push, off again: every device is forgotten', [stored_(), Object.keys(await config()).includes('reservationPush')], ['0\t0', false])
+    await forget()
+    await step(await of(end), 'confirm')
+    await sleep(3000)
+    equal('push, off again: nothing is sent', (await arrivals()).length, 0)
+    clear()
+  }
 }
 
 // ---- the deletion takes them all along
