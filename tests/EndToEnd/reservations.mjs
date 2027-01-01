@@ -2,7 +2,8 @@
 // requests at once, the rights of the staff roles and the deletion. `make test-reservations`.
 //
 // Only for a throwaway shop: it replaces the opening hours, holidays, tables and reservations of the
-// first two sales channels and creates staff accounts.
+// first two sales channels and creates staff accounts and customers. The first one (by name, Z to A) needs
+// a domain, for the registration.
 //
 //   SHOPWARE_URL    http://localhost:8000
 //   ADMIN_USER      admin
@@ -723,11 +724,11 @@ const address = () => `198.${18 + randomBytes(1)[0] % 2}.${randomBytes(1)[0]}.${
 const phone = () => `+49 30 ${10_000_000 + randomBytes(4).readUInt32BE() % 89_999_999}`
 const phones = []
 const codes = []
-const guest = async (route, body, { from = address(), channel = A, method = 'POST' } = {}) => {
+const guest = async (route, body, { from = address(), channel = A, method = 'POST', token, path = `shopbite/${route}` } = {}) => {
   const started = Date.now()
-  const response = await fetch(`${URL}/store-api/shopbite/${route}`, {
+  const response = await fetch(`${URL}/store-api/${path}`, {
     method,
-    headers: { 'sw-access-key': KEY[channel], accept: 'application/json', 'content-type': 'application/json', 'x-forwarded-for': from },
+    headers: { 'sw-access-key': KEY[channel], accept: 'application/json', 'content-type': 'application/json', 'x-forwarded-for': from, ...(token ? { 'sw-context-token': token } : {}) },
     body: method === 'GET' ? undefined : JSON.stringify(body),
   })
   const text = await response.text()
@@ -1130,14 +1131,14 @@ const meanwhileMemory = async (work) => {
   return [done, atRest, peak]
 }
 const slots = openDays.slice(0, 4).flatMap((one) => Array.from({ length: 12 }, (_, index) => at(one, clock(2 * index))))
-const flood = async (name, requests_, limit) => {
+const flood = async (name, requests_, limit, more = []) => {
   const started = Date.now()
   const [answers, atRest, peak] = await meanwhileMemory(() => Promise.all(requests_.map((send) => send())))
   const statuses = Object.fromEntries([...new Set(answers.map(({ status }) => status))].sort().map((status) => [status, answers.filter((answer) => answer.status === status).length]))
   const slowest = Math.max(...answers.map(({ took }) => took))
   console.log(`     ${name}: ${answers.length} requests in ${Date.now() - started} ms, slowest ${slowest} ms, memory ${Math.round(atRest)} to ${Math.round(peak)} MiB, ${JSON.stringify(statuses)}`)
   equal(`flood, ${name}: stored rows`, count(), limit)
-  check(`flood, ${name}: nothing but an answer`, Object.keys(statuses).every((status) => ['200', '201', '404', '409', '429', '503'].includes(status)), statuses)
+  check(`flood, ${name}: nothing but an answer`, Object.keys(statuses).every((status) => ['200', '201', '404', '409', '429', '503', ...more].includes(status)), statuses)
   check(`flood, ${name}: answered within 30 seconds, below 1 GiB more`, slowest < 30_000 && peak - atRest < 1024, [slowest, atRest, peak])
   return answers
 }
@@ -1165,6 +1166,227 @@ await flood('many clients who only look', Array.from({ length: 200 }, (_, index)
 const reader = address()
 await flood('one client who tries codes', Array.from({ length: 150 }, () => () => guest('reservation/status', { code: randomBytes(32).toString('base64url') }, { from: reader })), 0)
 
+// ---- the tables in the account of a customer: the tables in the doc comment of GuestDesk
+const mails = []
+{
+  clear()
+  const NO_LOGIN = [403, 'FRAMEWORK__ROUTING_CUSTOMER_NOT_LOGGED_IN']
+  const NOT_FOUND = [404, 'SHOPBITE__RESERVATION_NOT_FOUND']
+  const PASSWORD = 'a-password-of-a-test-1'
+  const domain = sql(`SELECT url FROM sales_channel_domain WHERE sales_channel_id = UNHEX('${A}') LIMIT 1`)
+  const [country, salutation] = sql(`SELECT LOWER(HEX(country_id)) FROM sales_channel WHERE id = UNHEX('${A}'); SELECT LOWER(HEX(id)) FROM salutation LIMIT 1`).split('\n')
+  const shop = (path, body, options = {}) => guest(null, body, { path, ...options })
+  const register = async (more = {}) => {
+    const email = `guest-${randomBytes(6).toString('hex')}@example.com`
+    mails.push(email)
+    const answer = await shop('account/register', {
+      email, password: PASSWORD, salutationId: salutation, firstName: 'Account', lastName: GUEST, acceptedDataProtection: true, storefrontUrl: domain,
+      billingAddress: { street: 'Teststr. 1', zipcode: '12345', city: 'Musterstadt', countryId: country }, ...more,
+    })
+    if (answer.status !== 200) throw new Error(`register: ${answer.status} ${answer.text}`)
+    return { email, id: answer.json.id, token: answer.headers.get('sw-context-token') }
+  }
+  const login = async ({ email }, channel = A) => (await shop('account/login', { username: email, password: PASSWORD }, { channel })).headers.get('sw-context-token')
+  const mine = (token, body = {}, options = {}) => guest('account/reservations', body, { token, ...options })
+  const mineOne = (token, one, options = {}) => guest(`account/reservations/${one}`, {}, { token, ...options })
+  const mineCancel = (token, one, options = {}) => guest(`account/reservations/${one}/cancel`, {}, { token, ...options })
+  const linkOf = (code) => sql(`SELECT IFNULL(LOWER(HEX(customer_id)), 'none') FROM shopbite_reservation WHERE id = UNHEX('${code.length === 32 ? code : idOf(code)}')`)
+  const accountOf = (one, json) => ({ id: one, isUpcoming: json.canCancel || json.state === 'confirmed', ...json })
+  const [anna, ben] = [await register(), await register()]
+  const withoutAccount = await register({ guest: true })
+
+  // The migration again, and again after one that broke off: reservations that are there stay as they are.
+  const schema = () => sql('SHOW CREATE TABLE shopbite_reservation')
+  const older = (await ask(at(FREE, '08:00'))).json
+  const wholeRow = () => sql(`SELECT * FROM shopbite_reservation WHERE id = UNHEX('${idOf(older.code)}')`)
+  const [schemaBefore, rowBefore] = [schema(), wholeRow()]
+  const migrateAgain = () => {
+    sql("DELETE FROM migration WHERE class LIKE '%ReservationCustomer'")
+    console_('database:migrate ShopBitePlugin --all')
+  }
+  migrateAgain()
+  equal('migration: a second run changes nothing', [schema(), wholeRow()], [schemaBefore, rowBefore])
+  sql('ALTER TABLE shopbite_reservation DROP FOREIGN KEY `fk.shopbite_reservation.customer_id`')
+  migrateAgain()
+  equal('migration: a run that broke off is finished', [schema(), wholeRow()], [schemaBefore, rowBefore])
+  clear()
+
+  // Whose it is
+  const byAnna = wish(at(FREE, '12:00'))
+  const [asGuest, asAnna] = [await ask(at(FREE, '12:00')), await guest('reservation', byAnna, { token: anna.token })]
+  equal('account: the answer to a request is the same', [asAnna.status, Object.keys(asAnna.json), asAnna.json.state], [201, Object.keys(asGuest.json), 'requested'])
+  equal('account: the request belongs to who was logged in, one without a login to nobody', [linkOf(asAnna.json.code), linkOf(asGuest.json.code)], [anna.id, 'none'])
+  equal('account: nobody by an order without an account', linkOf((await guest('reservation', wish(at(FREE, '14:00')), { token: withoutAccount.token })).json.code), 'none')
+  equal('account: nor an entry of the staff', linkOf((await enter(at(FREE, '16:00'))).json.id), 'none')
+  equal('account: the body names no customer', seen(await guest('reservation', { ...wish(at(FREE, '18:00')), customerId: ben.id }, { token: anna.token })), [400, 'SHOPBITE__RESERVATION_INVALID'])
+  const beforeLogin = wish(at(FREE, '18:00'))
+  const asked1 = await guest('reservation', beforeLogin)
+  const asked2 = await guest('reservation', beforeLogin, { token: anna.token })
+  equal('account: asked for before the login, sent again after it: not taken over', [asked2.status, asked2.json, linkOf(asked2.json.code)], [200, asked1.json, 'none'])
+  const annas = idOf(asAnna.json.code)
+  check('account: the staff sees nothing of the account', ![anna.id, anna.email].some((secret) => JSON.stringify([asAnna.json]).includes(secret)) && !(JSON.stringify(await requests()).includes(anna.id)) && !(JSON.stringify(await requests()).includes(anna.email)))
+
+  // On another device
+  const laptop = await login(anna)
+  const inList = await mine(laptop)
+  equal('account: the list on another device', [inList.status, inList.json.total, inList.json.upcoming, inList.json.reservations], [200, 1, 1, [accountOf(annas, (await status_(asAnna.json.code)).json)]])
+  equal('account: not cached', inList.headers.get('cache-control'), 'no-store, private')
+  check('account: no name, no number, no code', ![GUEST, byAnna.phone, asAnna.json.code].some((secret) => inList.text.includes(secret)), inList.json)
+  equal('account: one of them', (await mineOne(laptop, annas)).json, inList.json.reservations[0])
+
+  // Not theirs: one answer for all of it
+  const nothing = await mineOne(laptop, id())
+  equal('foreign: an unknown id', seen(nothing), NOT_FOUND)
+  const inB = await login(anna, B)
+  await admin('PATCH', `_action/shopbite/reservations/${B}/settings`, { reservations: 'online' })
+  const foreign = []
+  for (const call of [mineOne, mineCancel]) {
+    foreign.push(await call(ben.token, annas), await call(laptop, idOf(asGuest.json.code)), await call(laptop, idOf(asked1.json.code)), await call(laptop, 'x'), await call(laptop, annas.toUpperCase()), await call(laptop, `${annas}%0A`), await call(inB, annas, { channel: B }))
+  }
+  equal('foreign: of somebody else, without a link, no id, another sales channel: the same answer', [...new Set(foreign.map(({ status, text }) => `${status} ${text}`))], [`404 ${nothing.text}`])
+  equal('foreign: the lists are empty', [(await mine(ben.token)).json.total, (await mine(inB, {}, { channel: B })).json], [0, { total: 0, upcoming: 0, page: 1, limit: 20, reservations: [] }])
+  equal('foreign: nothing was cancelled', (await status_(asAnna.json.code)).json.state, 'requested')
+  await admin('PATCH', `_action/shopbite/reservations/${B}/settings`, { reservations: 'book' })
+  equal('no login: refused', [await mine(), await mineOne(undefined, annas), await mineCancel(undefined, annas), await mine('x'.repeat(32)), await mine(withoutAccount.token), await mineCancel(withoutAccount.token, annas)].map(seen), Array(6).fill(NO_LOGIN))
+  sql(`UPDATE customer SET bound_sales_channel_id = UNHEX('${A}') WHERE id = UNHEX('${anna.id}')`)
+  equal('bound to a sales channel: a login there, none elsewhere', [(await mine(laptop)).status, seen(await mine(inB, {}, { channel: B }))], [200, NO_LOGIN])
+  sql(`UPDATE customer SET bound_sales_channel_id = NULL WHERE id = UNHEX('${anna.id}')`)
+
+  // Cancelled there, seen by the staff
+  const cancelledThere = await mineCancel(laptop, annas)
+  equal('account: cancelled on the other device', [cancelledThere.status, cancelledThere.json], [200, accountOf(annas, (await status_(asAnna.json.code)).json)])
+  equal('account: again gives the same', (await mineCancel(laptop, annas)).text, cancelledThere.text)
+  const inBook = (await desk('GET', `${base}?day=${FREE}`)).json.reservations.find((one) => one.id === annas)
+  equal('account: the staff sees who cancelled', [inBook.state, inBook.request.cancelledBy, inBook.stateChangedBy, history({ id: annas })], ['cancelled', 'guest', null, 1])
+  clear()
+
+  // Every state at every time: the list, the page and the cancellation say what the code says.
+  const asked3 = (await guest('reservation', wish(at(FREE, '12:00')), { token: laptop })).json
+  const walked_ = []
+  for (const state of ['requested', 'expired', 'declined', 'cancelled', 'confirmed', 'seated', 'freed', 'no_show']) {
+    for (const [when, begins] of [['before', 60], ['during', -30], ['after', -240], ['long before', 3000]]) {
+      const copy = id()
+      sql(`INSERT INTO shopbite_reservation (id, sales_channel_id, customer_id, state_id, attempt_id, revision, day, starts_at, ends_at, people, name, phone, created_at, is_online, hold_until, cancelled_at, freed_at)
+        SELECT UNHEX('${copy}'), r.sales_channel_id, r.customer_id, s.id, UUID(), 1, r.day, UTC_TIMESTAMP(3) + INTERVAL ${begins} MINUTE, UTC_TIMESTAMP(3) + INTERVAL ${begins + 90} MINUTE, 2, r.name, r.phone, r.created_at, 1,
+          UTC_TIMESTAMP(3) + INTERVAL ${state === 'requested' ? begins - 30 : -60} MINUTE, UTC_TIMESTAMP(3), ${state === 'freed' ? 'UTC_TIMESTAMP(3)' : 'NULL'}
+        FROM shopbite_reservation r JOIN state_machine_state s JOIN state_machine m ON m.id = s.state_machine_id WHERE m.technical_name = 'shopbite_reservation.state' AND s.technical_name = '${state === 'freed' ? 'seated' : state}' AND r.id = UNHEX('${idOf(asked3.code)}')`)
+      walked_.push([copy, `${state} ${when}`, begins])
+    }
+  }
+  sql(`DELETE FROM shopbite_reservation WHERE id = UNHEX('${idOf(asked3.code)}')`)
+  const pages = []
+  for (let page = 1; page <= 4; page++) pages.push((await mine(laptop, { page, limit: 10 })).json)
+  const everything = pages.flatMap(({ reservations }) => reservations)
+  equal('list: the pages have each of them once', [pages.map(({ total, reservations }) => [total, reservations.length]), new Set(everything.map((one) => one.id)).size], [[[32, 10], [32, 10], [32, 10], [32, 2]], 32])
+  const comes = everything.filter(({ isUpcoming }) => isUpcoming)
+  const nameOf = (one) => walked_.find(([copy]) => copy === one.id)[1]
+  equal('list: what is to come', comes.map(nameOf).sort(), ['confirmed before', 'confirmed during', 'confirmed long before', 'expired before', 'expired long before', 'requested before', 'requested long before', 'seated before', 'seated during', 'seated long before'])
+  equal('list: the count, and they are first', [pages[0].upcoming, everything.slice(0, comes.length).every(({ isUpcoming }) => isUpcoming)], [comes.length, true])
+  const starts = (list_) => list_.map(({ startsAt }) => Date.parse(startsAt))
+  equal('list: to come the next one first, then the latest first', [starts(comes), starts(everything.slice(comes.length))], [starts(comes).sort((a, b) => a - b), starts(everything.slice(comes.length)).sort((a, b) => b - a)])
+  equal('list: too much is refused', [seen(await mine(laptop, { limit: 51 })), seen(await mine(laptop, { page: 0 })), (await mine(laptop, { page: 1000 })).json.reservations], [[400, 'SHOPBITE__RESERVATION_INVALID'], [400, 'SHOPBITE__RESERVATION_INVALID'], []])
+  const differs = []
+  for (const one of everything) {
+    const page = (await mineOne(laptop, one.id)).json
+    if (JSON.stringify(page) !== JSON.stringify(one)) differs.push([nameOf(one), 'page', page, one])
+    const answer = await mineCancel(laptop, one.id)
+    const wanted = one.canCancel ? [200, 'cancelled'] : ['cancelled', 'declined'].includes(one.state) ? [200, one.state] : [409, one.state]
+    const got = [answer.status, answer.json.state ?? answer.meta.reservation.state]
+    if (JSON.stringify(got) !== JSON.stringify(wanted) || history({ id: one.id }) !== (one.canCancel ? 1 : 0)) differs.push([nameOf(one), 'cancel', got, wanted])
+  }
+  equal('account: every state at every time: its page is the entry of the list, and it is cancelled exactly while canCancel', differs, [])
+  clear()
+
+  // Requests online off, and the book off
+  const kept_ = (await guest('reservation', wish(at(FREE, '12:00')), { token: laptop })).json
+  await manager('PATCH', `${base}/settings`, { reservations: 'off' })
+  equal('switched off: the account gets no answer', [await mine(laptop), await mineOne(laptop, idOf(kept_.code)), await mineCancel(laptop, idOf(kept_.code))].map(seen), Array(3).fill([409, 'SHOPBITE__RESERVATIONS_OFF']))
+  await manager('PATCH', `${base}/settings`, { reservations: 'book' })
+  equal('only the book: the account still shows and cancels', [(await mine(laptop)).json.upcoming, (await mineOne(laptop, idOf(kept_.code))).json.state, (await mineCancel(laptop, idOf(kept_.code))).json.state], [1, 'requested', 'cancelled'])
+  await manager('PATCH', `${base}/settings`, { reservations: 'online' })
+  clear()
+
+  // Two at once
+  results = []
+  for (let round = 0; round < 24; round += 3) {
+    const one = (await guest('reservation', wish(at(day, clock(round))), { token: laptop })).json
+    const [row] = await requests()
+    const [byStaff, ...cancels] = await Promise.all([step(row, round % 2 ? 'confirm' : 'decline'), mineCancel(laptop, idOf(one.code)), mineCancel(laptop, idOf(one.code)), cancel_(one.code)])
+    const end = (await status_(one.code)).json.state
+    results.push([cancels.every(({ status, json }) => status === 200 && json.state === end), ['cancelled', 'declined'].includes(end), byStaff.status === 200 || byStaff.code === 'SHOPBITE__RESERVATION_CHANGED', history({ id: idOf(one.code) }) === (byStaff.status === 200 && end === 'cancelled' ? 2 : 1)].join())
+    clear()
+  }
+  equal('race: the staff answers while the customer cancels twice and the code once, all see one end', [...new Set(results)], ['true,true,true,true'])
+
+  // The book is held, the login ends meanwhile, then the request goes on.
+  const whileHeld = async (send, meanwhile_) => {
+    const holds_ = sqlMeanwhile('START TRANSACTION; SELECT * FROM shopbite_reservation_settings FOR UPDATE; SELECT SLEEP(3); ROLLBACK;')
+    await sleep(700)
+    const answer = send()
+    await sleep(700)
+    await meanwhile_()
+    await holds_
+    return answer
+  }
+  const [phoneOfCarl, carl] = await (async () => { const one = await register(); return [one.token, one] })()
+  let late_ = await whileHeld(() => guest('reservation', wish(at(FREE, '12:00')), { token: phoneOfCarl }), () => shop('account/logout', {}, { token: phoneOfCarl }))
+  equal('logout while the request waits: it goes on with the login it began with', [late_.status, linkOf(late_.json.code)], [201, carl.id])
+  equal('logout: the token opens no account', seen(await mine(phoneOfCarl)), NO_LOGIN)
+  equal('logout: a request with it belongs to nobody', linkOf((await guest('reservation', wish(at(FREE, '14:00')), { token: phoneOfCarl })).json.code), 'none')
+  const again_ = await login(carl)
+  equal('login again: the account brings the table back', (await mine(again_)).json.reservations.map((one) => one.id), [idOf(late_.json.code)])
+
+  const deletesAccount = (token) => shop('account/customer', null, { token, method: 'DELETE' })
+  const carls = late_.json
+  late_ = await whileHeld(() => mineCancel(again_, idOf(carls.code)), () => deletesAccount(again_))
+  equal('account deleted while the cancellation waits: 404, nothing is cancelled', [seen(late_), (await status_(carls.code)).json.state, linkOf(carls.code), history({ id: idOf(carls.code) })], [NOT_FOUND, 'requested', 'none', 0])
+  equal('account deleted: no customer, the code still opens the table and cancels it', [sql(`SELECT COUNT(*) FROM customer WHERE id = UNHEX('${carl.id}')`), (await cancel_(carls.code)).json.state], ['0', 'cancelled'])
+  equal('account deleted: the token opens nothing', seen(await mine(again_)), NO_LOGIN)
+  const dora = await register()
+  late_ = await whileHeld(() => guest('reservation', wish(at(FREE, '16:00')), { token: dora.token }), () => deletesAccount(dora.token))
+  equal('account deleted while the request waits: stored, without a link', [late_.status, late_.json.state, linkOf(late_.json.code)], [201, 'requested', 'none'])
+
+  // The deletion of the account has begun and is not committed.
+  const whileDeleted = async (customerId, send) => {
+    const deletes = sqlMeanwhile(`START TRANSACTION; DELETE FROM customer WHERE id = UNHEX('${customerId}'); SELECT SLEEP(3); COMMIT;`)
+    await sleep(1000)
+    const answer = await send()
+    await deletes
+    return answer
+  }
+  const emil = await register()
+  late_ = await whileDeleted(emil.id, () => guest('reservation', wish(at(FREE, '20:00')), { token: emil.token }))
+  equal('account being deleted: the request is stored, without a link', [late_.status, linkOf(late_.json.code)], [201, 'none'])
+  const fritz = await register()
+  const fritzs = (await guest('reservation', wish(at(FREE, '22:00')), { token: fritz.token })).json
+  late_ = await whileDeleted(fritz.id, () => mineCancel(fritz.token, idOf(fritzs.code)))
+  const endsAs = (await status_(fritzs.code)).json.state
+  check('account being deleted: cancelled, or busy and nothing changed', (late_.status === 200 && endsAs === 'cancelled') || (late_.status === 503 && late_.code === 'SHOPBITE__RESERVATION_BUSY' && endsAs === 'requested'), [late_.status, late_.json, endsAs])
+  console.log(`     account being deleted: the cancellation got ${late_.status}`)
+  equal('account being deleted: no link, and no account to cancel with', [linkOf(fritzs.code), seen(await mineCancel(fritz.token, idOf(fritzs.code)))], ['none', NO_LOGIN])
+  clear()
+
+  // Deleted in the Administration, and the deletion period
+  const gerd = await register()
+  const gerds = (await guest('reservation', wish(at(FREE, '12:00')), { token: gerd.token })).json
+  equal('deletion: the account in the Administration', (await admin('DELETE', `customer/${gerd.id}`)).status, 204)
+  equal('deletion: the reservation stays for the staff and the code, without a link', [(await requests()).map((one) => one.id), (await status_(gerds.code)).status, linkOf(gerds.code)], [[idOf(gerds.code)], 200, 'none'])
+  const ofAnna = (await guest('reservation', wish(at(FREE, '14:00')), { token: laptop })).json
+  sql(`UPDATE shopbite_reservation SET hold_until = hold_until - INTERVAL 40 DAY`)
+  equal('deletion: past its period the account does not show it, before the task runs', [(await mine(laptop)).json.total, seen(await mineOne(laptop, idOf(ofAnna.code))), seen(await mineCancel(laptop, idOf(ofAnna.code)))], [0, NOT_FOUND, NOT_FOUND])
+  console_('scheduled-task:run-single shopbite.reservation.delete_old')
+  equal('deletion: the task takes them along, with a link and without', [count(), sql(`SELECT COUNT(*) FROM customer WHERE id = UNHEX('${anna.id}')`)], [0, '1'])
+
+  // Floods
+  const someone = (await guest('reservation', wish(at(FREE, '12:00')), { token: laptop })).json
+  answers = await flood('the account without a login', Array.from({ length: 200 }, (_, index) => () => [mine, (token) => mineOne(token, idOf(someone.code)), (token) => mineCancel(token, idOf(someone.code))][index % 3]()), 1, ['403'])
+  equal('flood, without a login: all are refused', answers.every(({ status }) => status === 403), true)
+  const fromOne = address()
+  answers = await flood('the account of one client', Array.from({ length: 150 }, (_, index) => () => index % 2 ? mine(laptop, {}, { from: fromOne }) : mineCancel(laptop, id(), { from: fromOne })), 1)
+  equal('flood, the account of one client: as many as the limit', [answers.filter(({ status }) => status !== 429).length, (await status_(someone.code)).json.state], [60, 'requested'])
+  clear()
+}
+
 // ---- the deletion takes them all along
 const asked_ = []
 for (const [index, name] of ['decline', 'expire', 'cancel'].entries()) {
@@ -1191,8 +1413,8 @@ else {
   // With the area code, in any writing: eight digits alone also turn up in a time or a duration.
   const numbers = new Set(phones)
   const found = [...written.matchAll(/30(?:%20|\D{0,3})(?=(\d{8}))/g)].map(([, digits]) => digits).filter((digits) => numbers.has(digits))
-  found.push(...[GUEST, PHONE, '555-0123', 'Secret note', ...codes].filter((secret) => written.includes(secret)))
-  equal('logs: no name, no number, no code', found, [])
+  found.push(...[GUEST, PHONE, '555-0123', 'Secret note', ...codes, ...mails].filter((secret) => written.includes(secret)))
+  equal('logs: no name, no number, no code, no mail address', found, [])
 }
 await manager('PATCH', `${base}/settings`, { reservations: 'book' })
 

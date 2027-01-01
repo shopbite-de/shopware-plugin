@@ -70,6 +70,7 @@ class ReservationStoreTest extends TestCase
         yield 'waited too long' => [new LockWaitTimeoutException($driver(1205), null), 0, true, false];
         yield 'deadlock' => [$deadlock, 0, true, false];
         yield 'deadlock in a nested transaction: its savepoint is gone' => [new DriverException($driver(1305), null), 2, true, true];
+        yield 'a row that was changed without the lock: MariaDB' => [new \RuntimeException('', 0, new DriverException($driver(1020), null)), 0, true, false];
         yield 'deadlock hidden behind another exception' => [new \RuntimeException('', 0, $deadlock), 1, true, true];
         yield 'anything else' => [new \RuntimeException('else'), 0, false, false];
         yield 'anything else with a transaction left' => [new \RuntimeException('else'), 1, false, true];

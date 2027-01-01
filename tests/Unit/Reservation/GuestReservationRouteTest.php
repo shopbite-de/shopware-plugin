@@ -15,11 +15,14 @@ use ShopBite\BusinessHour\BusinessHourEntity;
 use ShopBite\Reservation\Guest\GuestCode;
 use ShopBite\Reservation\Guest\GuestDesk;
 use ShopBite\Reservation\Guest\GuestLimits;
+use ShopBite\Reservation\Guest\SalesChannel\CustomerReservationRoute;
 use ShopBite\Reservation\Guest\SalesChannel\GuestReservationRoute;
 use ShopBite\Reservation\ReservationSettings;
+use Shopware\Core\Checkout\Customer\CustomerEntity;
 use Shopware\Core\Framework\Context;
 use Shopware\Core\Framework\RateLimiter\Exception\RateLimitExceededException;
 use Shopware\Core\Framework\RateLimiter\RateLimiter;
+use Shopware\Core\PlatformRequest;
 use Shopware\Core\System\SalesChannel\SalesChannelContext;
 use Shopware\Core\System\StateMachine\Aggregation\StateMachineState\StateMachineStateCollection;
 use Shopware\Core\System\StateMachine\StateMachineRegistry;
@@ -31,9 +34,10 @@ use Symfony\Component\Routing\Attribute\Route;
 
 /**
  * The guest routes with everything behind them but the database: the table in the doc comment of
- * GuestDesk, and what the answers say. Two guests at once: tests/EndToEnd/reservations.mjs.
+ * GuestDesk, and what the answers say, with the code and to the customer who was logged in. Two guests at once: tests/EndToEnd/reservations.mjs.
  */
 #[CoversClass(GuestReservationRoute::class)]
+#[CoversClass(CustomerReservationRoute::class)]
 #[CoversClass(GuestDesk::class)]
 #[UsesNamespace('ShopBite')]
 class GuestReservationRouteTest extends TestCase
@@ -42,6 +46,7 @@ class GuestReservationRouteTest extends TestCase
 
     private const string CHANNEL = '0190000000007000800000000000b001';
     private const string ID = '0190000000007000800000000000c001';
+    private const string CUSTOMER = '0190000000007000800000000000f001';
     private const string TABLE_1 = '0190000000007000800000000000d001';
     private const string TABLE_2 = '0190000000007000800000000000d002';
     private const string ROOM = '0190000000007000800000000000e001';
@@ -62,7 +67,14 @@ class GuestReservationRouteTest extends TestCase
     private array $limits = [];
     /** @var list<string> */
     private array $transitions = [];
+    /** Who is logged in. */
+    private ?CustomerEntity $customer = null;
+    /** Whose the stored reservation is. */
+    private ?string $linked = null;
+    private bool $isLinkGoneFromTheLockOn = false;
+    private bool $isAccountDeleted = false;
     private FakeConnection $connection;
+    private CustomerReservationRoute $account;
     private GuestReservationRoute $route;
     private GuestDesk $desk;
 
@@ -93,6 +105,7 @@ class GuestReservationRouteTest extends TestCase
         }
         $this->desk = $this->guestDesk($this->connection, $hours, $limiter, $stateMachine, new MockClock('2027-01-02T12:00:00+01:00'));
         $this->route = new GuestReservationRoute($this->desk, new GuestLimits($limiter));
+        $this->account = new CustomerReservationRoute($this->desk, new GuestLimits($limiter));
     }
 
     public function testEveryRouteIsAPostSoThatNoCodeIsInAnAddress(): void
@@ -417,6 +430,189 @@ class GuestReservationRouteTest extends TestCase
         self::assertSame([], $this->transitions);
     }
 
+    public function testTheAccountNeedsALoginWithAnAccount(): void
+    {
+        $route = new \ReflectionClass(CustomerReservationRoute::class)->getAttributes(Route::class)[0]->getArguments();
+
+        self::assertTrue($route['defaults'][PlatformRequest::ATTRIBUTE_LOGIN_REQUIRED]);
+        self::assertArrayNotHasKey(PlatformRequest::ATTRIBUTE_LOGIN_REQUIRED_ALLOW_GUEST, $route['defaults']);
+        self::assertSame(['POST'], $route['methods']);
+    }
+
+    public function testARequestBelongsToWhoeverIsLoggedIn(): void
+    {
+        $without = $this->call('request');
+        $plain = (int) $this->connection->position('INSERT INTO shopbite_reservation (');
+        self::assertStringNotContainsString('customer', implode(' ', $this->connection->statements));
+        self::assertArrayNotHasKey('customer', $this->connection->parameters[$plain]);
+
+        $this->connection->statements = $this->connection->parameters = [];
+        $this->logIn();
+        $with = $this->call('request');
+        $insert = (int) $this->connection->position('INSERT INTO shopbite_reservation (');
+        self::assertStringContainsString(', customer_id) SELECT', $this->connection->statements[$insert]);
+        self::assertStringContainsString(':now, :customer FROM', $this->connection->statements[$insert]);
+        self::assertSame(hex2bin(self::CUSTOMER), $this->connection->parameters[$insert]['customer']);
+        // Right after the lock of the book: a read before it would show the account as it was then.
+        self::assertSame((int) $this->connection->position('FOR UPDATE') + 1, $this->connection->position('FROM customer'));
+
+        // The answer is the same; only the id behind the code is random.
+        self::assertSame($without->getStatusCode(), $with->getStatusCode());
+        self::assertSame(\array_slice(self::json($without), 1), \array_slice(self::json($with), 1));
+    }
+
+    public function testNoLinkForACustomerWithoutAnAccountOrOneDeletedMeanwhile(): void
+    {
+        foreach ([[true, false], [false, true]] as [$isGuest, $this->isAccountDeleted]) {
+            $this->connection->statements = $this->connection->parameters = [];
+            $this->logIn($isGuest);
+
+            self::assertSame(201, $this->call('request')->getStatusCode());
+            self::assertStringNotContainsString('customer', $this->connection->statements[(int) $this->connection->position('INSERT INTO shopbite_reservation (')]);
+        }
+    }
+
+    public function testTheBodyNamesNoCustomer(): void
+    {
+        foreach (['customerId', 'customer_id', 'customer'] as $field) {
+            self::assertSame([400, 'SHOPBITE__RESERVATION_INVALID'], self::seen($this->call('request', [$field => self::CUSTOMER])));
+            self::assertSame([400, 'SHOPBITE__RESERVATION_INVALID'], self::seen($this->callAccount('list', body: [$field => self::CUSTOMER])));
+        }
+    }
+
+    public function testAnAttemptSentAgainAfterALoginIsNotTakenOver(): void
+    {
+        $this->isStored = true;
+        $this->logIn();
+
+        self::assertSame(200, $this->call('request')->getStatusCode());
+        self::assertSame([], $this->writes());
+    }
+
+    public function testTheListOfTheAccount(): void
+    {
+        $this->linked = self::CUSTOMER;
+        $response = $this->callAccount('list');
+
+        self::assertSame('no-store, private', $response->headers->get('Cache-Control'));
+        self::assertSame([
+            'total' => 41,
+            'upcoming' => 3,
+            'page' => 1,
+            'limit' => 20,
+            'reservations' => [[
+                'id' => self::ID,
+                'isUpcoming' => true,
+                'state' => 'requested',
+                'timeZone' => 'Europe/Berlin',
+                'day' => '2027-01-02',
+                'startsAt' => '2027-01-02T19:00:00+01:00',
+                'endsAt' => '2027-01-02T21:00:00+01:00',
+                'people' => 2,
+                'tables' => [['name' => 'T1', 'roomName' => 'R']],
+                'holdUntil' => '2027-01-02T18:30:00+01:00',
+                'canCancel' => true,
+            ]],
+        ], self::json($response));
+        foreach (['COUNT(*) AS total', 'SELECT r.id FROM'] as $query) {
+            $index = (int) $this->connection->position($query);
+            self::assertStringContainsString('WHERE r.customer_id = :customer AND r.sales_channel_id = :channel', $this->connection->statements[$index]);
+            self::assertSame([hex2bin(self::CUSTOMER), hex2bin(self::CHANNEL)], [$this->connection->parameters[$index]['customer'], $this->connection->parameters[$index]['channel']]);
+        }
+
+        $this->connection->statements = [];
+        self::assertSame([3, 50], [self::json($this->callAccount('list', body: ['page' => 3, 'limit' => 50]))['page'], self::json($this->callAccount('list', body: ['page' => 3, 'limit' => 50]))['limit']]);
+        self::assertStringEndsWith('LIMIT 50 OFFSET 100', $this->connection->statements[(int) $this->connection->position('SELECT r.id FROM')]);
+        foreach ([['page' => 0], ['page' => 1001], ['limit' => 0], ['limit' => 51], ['limit' => '20']] as $body) {
+            $wrong = $this->callAccount('list', body: $body);
+            self::assertSame([400, array_key_first($body)], [$wrong->getStatusCode(), self::meta($wrong)['field']]);
+        }
+    }
+
+    /**
+     * @param array<string, ?string>   $stored
+     * @param array{string, int, bool} $expected
+     */
+    #[DataProvider('shownStates')]
+    public function testTheAccountShowsAndCancelsWhatTheCodeDoes(array $stored, array $expected): void
+    {
+        $this->linked = self::CUSTOMER;
+        $own = ['id' => self::ID, 'isUpcoming' => $expected[2] || $expected[0] === 'confirmed'];
+        $this->reservation = $stored;
+        $byCode = self::json($this->call('status'));
+        self::assertSame([...$own, ...$byCode], self::json($this->callAccount('status')));
+        self::assertSame([...$own, ...$byCode], self::json($this->callAccount('list'))['reservations'][0]);
+
+        $cancelled = $this->call('cancel');
+        $this->reservation = $stored;
+        $inAccount = $this->callAccount('cancel');
+        self::assertSame(self::seen($cancelled), self::seen($inAccount));
+        self::assertCount($expected[2] ? 2 : 0, $this->transitions);
+        if ($cancelled->getStatusCode() === 200) {
+            self::assertSame(['id' => self::ID, 'isUpcoming' => false, ...self::json($cancelled)], self::json($inAccount));
+        } else {
+            self::assertSame([...$own, ...self::meta($cancelled)['reservation']], self::meta($inAccount)['reservation']);
+        }
+    }
+
+    /**
+     * Of somebody else, without a link, unknown, and what is no id at all.
+     */
+    public function testWhatIsNotTheirsGetsOneAnswer(): void
+    {
+        $answers = [];
+        foreach (['status', 'cancel'] as $route) {
+            foreach ([null, '0190000000007000800000000000f002'] as $this->linked) {
+                $answers[] = $this->callAccount($route);
+            }
+            $this->linked = self::CUSTOMER;
+            foreach (['0190000000007000800000000000c00f', strtoupper(self::ID), self::ID . "\n", 'x', "' OR 1=1"] as $id) {
+                $answers[] = $this->callAccount($route, $id);
+            }
+        }
+
+        self::assertSame([404, 'SHOPBITE__RESERVATION_NOT_FOUND'], self::seen($answers[0]));
+        self::assertCount(1, array_unique(array_map(static fn (JsonResponse $answer): string => $answer->getStatusCode() . $answer->headers->get('Cache-Control') . $answer->getContent(), $answers)));
+        self::assertNull($this->connection->position('BEGIN'));
+        self::assertSame([], $this->writes());
+    }
+
+    public function testNoCancellationWhenTheAccountIsDeletedBeforeTheLock(): void
+    {
+        $this->linked = self::CUSTOMER;
+        $this->isLinkGoneFromTheLockOn = true;
+
+        self::assertSame([404, 'SHOPBITE__RESERVATION_NOT_FOUND'], self::seen($this->callAccount('cancel')));
+        self::assertNotNull($this->connection->position('BEGIN'));
+        self::assertSame([], $this->transitions);
+        self::assertSame([], $this->writes());
+    }
+
+    public function testTheAccountIsOffWithTheBookAndNotWithTheRequests(): void
+    {
+        $this->linked = self::CUSTOMER;
+        $this->mode = 'off';
+        foreach (['list', 'status', 'cancel'] as $route) {
+            self::assertSame([409, 'SHOPBITE__RESERVATIONS_OFF'], self::seen($this->callAccount($route)));
+        }
+        self::assertSame([], $this->writes());
+
+        $this->mode = 'book';
+        foreach (['list', 'status', 'cancel'] as $route) {
+            self::assertSame(200, $this->callAccount($route)->getStatusCode());
+        }
+        self::assertSame(['cancel'], $this->transitions);
+    }
+
+    public function testTheLimitOfTheAccountComesBeforeAnythingIsRead(): void
+    {
+        $this->overLimit = 'shopbite_reservation_ask';
+        foreach (['list', 'status', 'cancel'] as $route) {
+            self::assertSame([429, 'SHOPBITE__RESERVATION_TOO_MANY_REQUESTS'], self::seen($this->callAccount($route)));
+        }
+        self::assertSame([], $this->connection->statements);
+    }
+
     /**
      * @param array<string, mixed> $body
      */
@@ -425,6 +621,7 @@ class GuestReservationRouteTest extends TestCase
         $context = $this->createStub(SalesChannelContext::class);
         $context->method('getSalesChannelId')->willReturn(self::CHANNEL);
         $context->method('getContext')->willReturn(Context::createDefaultContext());
+        $context->method('getCustomer')->willReturn($this->customer);
         $code = ['code' => new GuestCode('secret')->of(self::ID)];
         $body = [...match ($route) {
             'options' => ['people' => 2, 'day' => '2027-01-02', 'time' => '19:00'],
@@ -464,10 +661,13 @@ class GuestReservationRouteTest extends TestCase
                 'hold_minutes' => '120',
             ],
             str_contains($sql, 'attempt_id = :attempt') => $this->isStored ? self::ID : null,
+            str_contains($sql, 'COUNT(*) AS total') => ['total' => '41', 'upcoming' => '3'],
             str_contains($sql, 'SELECT COUNT(*)') => $this->openRequests,
             str_contains($sql, 'r.phone') => $this->phones,
             str_contains($sql, 'AS table_id') => $this->uses,
-            str_contains($sql, 'SELECT r.*') => \array_key_exists('id', $this->reservation) ? [] : [[
+            str_contains($sql, 'FROM customer ') => $this->isAccountDeleted ? null : '1',
+            str_contains($sql, 'SELECT r.id FROM') => [hex2bin(self::ID)],
+            str_contains($sql, 'SELECT r.*') => \array_key_exists('id', $this->reservation) || !$this->isFound($sql, $parameters) ? [] : [[
                 'id' => hex2bin(self::ID),
                 'revision' => '1',
                 'last_step' => null,
@@ -489,6 +689,48 @@ class GuestReservationRouteTest extends TestCase
             str_contains($sql, 'SELECT a.reservation_id') => [['reservation_id' => hex2bin(self::ID), ...$table(self::TABLE_1, 'T1')]],
             str_contains($sql, 'AS room_name') => [$table(self::TABLE_1, 'T1'), $table(self::TABLE_2, 'T2')],
             default => null,
+        };
+    }
+
+    /**
+     * By the SQL and not by the parameters: one that the SQL does not use says nothing.
+     *
+     * @param array<array-key, mixed> $parameters
+     */
+    private function isFound(string $sql, array $parameters): bool
+    {
+        if (!str_contains($sql, 'AND r.customer_id = :customer')) {
+            return true;
+        }
+        $linked = $this->isLinkGoneFromTheLockOn && $this->connection->position('BEGIN') !== null ? null : $this->linked;
+
+        return $parameters['id'] === hex2bin(self::ID) && $linked !== null && $parameters['customer'] === hex2bin($linked);
+    }
+
+    private function logIn(bool $isGuest = false, string $id = self::CUSTOMER): CustomerEntity
+    {
+        $customer = new CustomerEntity();
+        $customer->setId($id);
+        $customer->setGuest($isGuest);
+
+        return $this->customer = $customer;
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     */
+    private function callAccount(string $route, string $id = self::ID, array $body = []): JsonResponse
+    {
+        $context = $this->createStub(SalesChannelContext::class);
+        $context->method('getSalesChannelId')->willReturn(self::CHANNEL);
+        $context->method('getContext')->willReturn(Context::createDefaultContext());
+        $request = new Request([], $body, [], [], [], ['REMOTE_ADDR' => '192.0.2.7']);
+        $customer = $this->customer ?? $this->logIn();
+
+        return match ($route) {
+            'list' => $this->account->list($request, $context, $customer),
+            'status' => $this->account->status($id, $request, $context, $customer),
+            default => $this->account->cancel($id, $request, $context, $customer),
         };
     }
 

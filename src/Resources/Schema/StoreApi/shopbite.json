@@ -647,6 +647,172 @@
           }
         ]
       }
+    },
+    "/shopbite/account/reservations": {
+      "post": {
+        "tags": [
+          "ShopBite"
+        ],
+        "summary": "The tables of the logged-in customer",
+        "description": "What the customer has asked for while logged in, in this sales channel: upcoming ones first, the next visit at the top, then the others, the latest at the top.",
+        "operationId": "shopbite.account.reservations.list",
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "page": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000,
+                    "default": 1
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 50,
+                    "default": 20
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A page of them",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShopBiteAccountReservations"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "SHOPBITE__RESERVATION_INVALID: meta.field names the field"
+          },
+          "403": {
+            "description": "FRAMEWORK__ROUTING_CUSTOMER_NOT_LOGGED_IN: nobody, or a customer without an account"
+          },
+          "409": {
+            "description": "SHOPBITE__RESERVATIONS_OFF: only with the setting off, not with book"
+          },
+          "429": {
+            "description": "SHOPBITE__RESERVATION_TOO_MANY_REQUESTS: header Retry-After and meta.retryAfter, seconds"
+          }
+        },
+        "security": [
+          {
+            "StoreApiKey": []
+          }
+        ]
+      }
+    },
+    "/shopbite/account/reservations/{id}": {
+      "post": {
+        "tags": [
+          "ShopBite"
+        ],
+        "summary": "One table of the logged-in customer",
+        "operationId": "shopbite.account.reservations.status",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The reservation as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShopBiteAccountReservation"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FRAMEWORK__ROUTING_CUSTOMER_NOT_LOGGED_IN: nobody, or a customer without an account"
+          },
+          "404": {
+            "description": "SHOPBITE__RESERVATION_NOT_FOUND: also for the id of somebody else"
+          },
+          "409": {
+            "description": "SHOPBITE__RESERVATIONS_OFF: only with the setting off, not with book"
+          },
+          "429": {
+            "description": "SHOPBITE__RESERVATION_TOO_MANY_REQUESTS: header Retry-After and meta.retryAfter, seconds"
+          }
+        },
+        "security": [
+          {
+            "StoreApiKey": []
+          }
+        ]
+      }
+    },
+    "/shopbite/account/reservations/{id}/cancel": {
+      "post": {
+        "tags": [
+          "ShopBite"
+        ],
+        "summary": "Cancel a table of the logged-in customer",
+        "description": "Until the visit begins.",
+        "operationId": "shopbite.account.reservations.cancel",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The reservation as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShopBiteAccountReservation"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FRAMEWORK__ROUTING_CUSTOMER_NOT_LOGGED_IN: nobody, or a customer without an account"
+          },
+          "404": {
+            "description": "SHOPBITE__RESERVATION_NOT_FOUND: also for the id of somebody else"
+          },
+          "409": {
+            "description": "SHOPBITE__RESERVATIONS_OFF (only with the setting off, not with book), or SHOPBITE__RESERVATION_STEP_NOT_POSSIBLE with the entry in meta.reservation"
+          },
+          "429": {
+            "description": "SHOPBITE__RESERVATION_TOO_MANY_REQUESTS: header Retry-After and meta.retryAfter, seconds"
+          },
+          "503": {
+            "description": "SHOPBITE__RESERVATION_BUSY: send the same request again"
+          }
+        },
+        "security": [
+          {
+            "StoreApiKey": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -1266,6 +1432,62 @@
             }
           }
         ]
+      },
+      "ShopBiteAccountReservation": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ShopBiteReservationStatus"
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "isUpcoming"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{32}$"
+              },
+              "isUpcoming": {
+                "type": "boolean",
+                "description": "The customer can still cancel it, or the visit goes on"
+              }
+            }
+          }
+        ]
+      },
+      "ShopBiteAccountReservations": {
+        "type": "object",
+        "required": [
+          "total",
+          "upcoming",
+          "page",
+          "limit",
+          "reservations"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer",
+            "description": "On all pages"
+          },
+          "upcoming": {
+            "type": "integer",
+            "description": "How many of them are upcoming"
+          },
+          "page": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "reservations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShopBiteAccountReservation"
+            }
+          }
+        }
       }
     },
     "securitySchemes": {
