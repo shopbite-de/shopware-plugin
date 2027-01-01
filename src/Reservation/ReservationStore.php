@@ -227,7 +227,9 @@ final readonly class ReservationStore
     }
 
     /**
-     * Keeps the account from being deleted until the transaction ends. Only inside locked().
+     * Keeps the account from being deleted until the transaction ends. Only inside locked(), so while
+     * something else holds the row of the customer, the whole book of the restaurant waits, at most
+     * LOCK_WAIT_SECONDS.
      *
      * @return ?string null when it is deleted already
      */

@@ -76,7 +76,8 @@ use Symfony\Component\Clock\NativeClock;
  * | theirs, of this sales channel                 | the same as with its code, by the same code       |
  * | of somebody else, without a link, of another sales channel, past its deletion period, unknown, no id at all | the same 404 |
  * | theirs, the account is deleted while the cancellation waits for the lock | 404, nothing is cancelled |
- * | theirs, the account is deleted while the cancellation writes | cancelled, or 503 and the same again is 404 |
+ * | theirs, the account is deleted while the cancellation writes | cancelled, or 503 and nothing changed; the same again is Shopware's 403, nobody is logged in any more |
+ * | theirs, it changes in the moment in which the account is deleted | as without the deletion; on MariaDB the deletion can fail instead (error 1020, by `ON DELETE SET NULL`; seen with plain SQL only): account and link stay, deleting again works |
  *
  * - Two cancellations at once, or one while the staff answers: the lock orders them as with the code.
  * - `off` is off here too, `book` takes nothing away (row 3 concerns new requests only).

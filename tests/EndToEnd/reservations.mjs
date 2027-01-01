@@ -11,6 +11,8 @@
 //   CONSOLE         docker compose exec -T web php bin/console
 //   SQL             docker compose exec -T database mariadb -uroot -proot -N shopware
 //   LOGS            prints the logs of the shop (docker compose logs web, and var/log/*.log in it if there are any)
+//                   The check of the logs needs the log level `error` in the shop (MONOLOG_LOG_LEVEL): at `debug`
+//                   Shopware itself logs names and mail addresses.
 //   MEMORY          prints the bytes the shop uses (docker compose exec -T web cat /sys/fs/cgroup/memory.current)
 //
 // The guests of the flood have their own addresses in X-Forwarded-For, so the shop has to trust the
