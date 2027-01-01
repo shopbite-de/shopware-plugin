@@ -34,12 +34,16 @@ final readonly class ReservationStore
     private const int NO_SUCH_SAVEPOINT = 1305;
 
     /**
-     * When a reservation counts as ended for its deletion: `cancelled_at` is also set when a request
-     * is declined, and a request nobody answered ended with its hold time. In every other state the
-     * hold time says nothing: Shopware's own state route leaves it there when an administrator
-     * confirms.
+     * When a reservation counts as ended for its deletion: a cancelled or declined one at
+     * `cancelled_at`, a request nobody answered with its hold time, every other one with its visit.
+     *
+     * Here and in every other read `cancelled_at`, `cancelled_by`, `freed_at` and `hold_until` count
+     * only in the state they belong to (the table: ReservationStoreTest::states()). Shopware's own
+     * state route leaves them there when an administrator confirms, restores or takes back.
      */
-    private const string ENDED = 'LEAST(r.ends_at, COALESCE(r.cancelled_at, CASE WHEN ' . self::WAITING . ' THEN r.hold_until END, r.ends_at))';
+    private const string ENDED = 'LEAST(r.ends_at, COALESCE(CASE WHEN ' . self::CALLED_OFF . ' THEN r.cancelled_at WHEN ' . self::WAITING . ' THEN r.hold_until END, r.ends_at))';
+
+    private const string CALLED_OFF = "s.technical_name IN ('" . ReservationStates::CANCELLED . "', '" . ReservationStates::DECLINED . "')";
 
     private const string WAITING = "s.technical_name IN ('" . ReservationStates::REQUESTED . "', '" . ReservationStates::EXPIRED . "')";
 
@@ -50,7 +54,7 @@ final readonly class ReservationStore
     private const string TAKES_TABLES = 's.technical_name IN (:blocking) AND (s.technical_name <> :requested OR r.hold_until > :now)';
 
     /** Until when a reservation takes its tables. */
-    private const string TAKEN_UNTIL = 'LEAST(r.ends_at, COALESCE(r.freed_at, r.ends_at))';
+    private const string TAKEN_UNTIL = "LEAST(r.ends_at, COALESCE(CASE WHEN s.technical_name = '" . ReservationStates::SEATED . "' THEN r.freed_at END, r.ends_at))";
 
     private const array IDS = ['ids' => ArrayParameterType::BINARY, 'blocking' => ArrayParameterType::STRING];
 
@@ -312,7 +316,7 @@ final readonly class ReservationStore
             $row['state'] === ReservationStates::SEATED,
             self::required($row['starts_at']),
             self::required($row['ends_at']),
-            self::moment($row['freed_at']),
+            self::freedAt($row),
             $row['state'] === ReservationStates::REQUESTED,
         ), $rows);
     }
@@ -701,7 +705,7 @@ final readonly class ReservationStore
                 string()->coerce($row['day']),
                 self::required($row['starts_at']),
                 self::required($row['ends_at']),
-                self::moment($row['freed_at']),
+                self::freedAt($row),
                 int()->coerce($row['people']),
                 string()->coerce($row['name']),
                 $phone,
@@ -713,7 +717,7 @@ final readonly class ReservationStore
                 $changedBy,
                 bool()->coerce($row['is_online']),
                 $holdUntil,
-                nullable(string())->coerce($row['cancelled_by']),
+                $state === ReservationStates::CANCELLED ? nullable(string())->coerce($row['cancelled_by']) : null,
                 $sameNumber,
             );
         }, $rows);
@@ -750,6 +754,14 @@ final readonly class ReservationStore
             'durations' => json_encode($settings->durations, \JSON_THROW_ON_ERROR),
             'days' => $settings->deleteAfterDays,
         ];
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     */
+    private static function freedAt(array $row): ?\DateTimeImmutable
+    {
+        return $row['state'] === ReservationStates::SEATED ? self::moment($row['freed_at']) : null;
     }
 
     private static function required(mixed $stored): \DateTimeImmutable

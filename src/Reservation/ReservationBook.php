@@ -408,7 +408,8 @@ final readonly class ReservationBook
             Step::Decline => ['hold_until' => null, 'cancelled_at' => $now],
             Step::Cancel => ['cancelled_at' => $now, ...($reservation->isOnline ? ['cancelled_by' => Reservation::BY_STAFF] : [])],
             Step::Restore => ['cancelled_at' => null, ...($reservation->isOnline ? ['cancelled_by' => null] : [])],
-            Step::Resume => ['freed_at' => null],
+            // Seated: left there when Shopware's own state route took back "seated" after "free".
+            Step::Resume, Step::Seat => ['freed_at' => null],
             Step::Change => $request->details,
             default => [],
         };

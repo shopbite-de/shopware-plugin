@@ -934,6 +934,17 @@ class ReservationRouteTest extends TestCase
         self::assertNull($this->connection->position('INSERT INTO state_machine_history'));
     }
 
+    public function testWhoeverSitsDownIsNotFreed(): void
+    {
+        // Freed, then taken back through Shopware's own state route, which leaves the time there.
+        $this->state = ReservationStates::CONFIRMED;
+        $this->freedAt = '2027-01-02 17:55:00.000';
+
+        self::assertSame(200, $this->call('step', 'seat')->getStatusCode());
+        self::assertArrayHasKey('freed_at', $this->lastUpdate());
+        self::assertNull($this->lastUpdate()['freed_at']);
+    }
+
     public function testResumeTakesTheTableAgainAndIsInTheHistory(): void
     {
         $this->state = ReservationStates::SEATED;

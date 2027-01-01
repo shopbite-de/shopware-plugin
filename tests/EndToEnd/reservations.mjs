@@ -1020,6 +1020,55 @@ console_('scheduled-task:run-single shopbite.reservation.delete_old')
 equal('confirmed through Shopware: not deleted before the visit', count(), 1)
 clear()
 
+// ---- an administrator changes the state past the plugin: what an earlier state has left says nothing
+const pastThePlugin = async (reservation, action) => equal(`past the plugin: ${action}`, (await admin('POST', `_action/state-machine/shopbite_reservation/${reservation}/state/${action}`)).status, 200)
+const cancelledLongAgo = () => sql(`UPDATE shopbite_reservation SET cancelled_at = cancelled_at - INTERVAL 31 DAY`)
+const cancelledNow = () => sql(`SELECT cancelled_at > UTC_TIMESTAMP(3) - INTERVAL 1 MINUTE FROM shopbite_reservation`)
+for (const [who, cancelAgain] of [['guest', () => cancel_(two.code)], ['staff', async () => step((await of(two)) ?? { id: idOf(two.code) }, 'cancel')]]) {
+  two = (await ask(at(FREE, '12:00'))).json
+  await cancel_(two.code)
+  await pastThePlugin(idOf(two.code), 'restore')
+  cancelledLongAgo()
+  equal(`restored through Shopware: the list shows it (${who})`, (({ state, request } = {}) => [state, request?.cancelledBy])(await of(two)), ['confirmed', null])
+  equal(`restored through Shopware: so does its own page (${who})`, (await desk('GET', `${base}/free-tables?reservationId=${idOf(two.code)}`)).status, 200)
+  equal(`restored through Shopware: and the guest sees it (${who})`, (({ state, canCancel }) => [state, canCancel])((await status_(two.code)).json), ['confirmed', true])
+  console_('scheduled-task:run-single shopbite.reservation.delete_old')
+  equal(`restored through Shopware: not deleted before the visit (${who})`, count(), 1)
+  await cancelAgain()
+  equal(`restored through Shopware: cancelled again, from now on (${who})`, [(await of(two))?.state, (await of(two))?.request.cancelledBy, cancelledNow()], ['cancelled', who, '1'])
+  cancelledLongAgo()
+  equal(`restored through Shopware: cancelled again, hidden in time (${who})`, [await of(two), (await status_(two.code)).status], [undefined, 404])
+  clear()
+}
+
+let up = await seat(minutesAgo(30), T1)
+await step(up, 'free')
+await pastThePlugin(up.id, 'take_back')
+const upNow = async () => (await desk('GET', `${base}?day=${up.day}`)).json.reservations.find(({ id: one }) => one === up.id)
+equal('taken back through Shopware: not freed any more', (({ state, freedAt }) => [state, freedAt])(await upNow()), ['confirmed', null])
+equal('taken back through Shopware: the table counts it', (await desk('GET', `${base}/tables`)).json.rooms[0].tables[0].upcoming, 1)
+equal('taken back through Shopware: the table is taken', seen(await walkInOf({ tableIds: [T1] })), [409, 'SHOPBITE__RESERVATION_TABLE_TAKEN'])
+equal('taken back through Shopware: seated and not freed', (({ state, freedAt }) => [state, freedAt])((await step(await upNow(), 'seat')).json), ['seated', null])
+clear()
+
+// The table of ReservationStoreTest::states() in the database: one field of a visit to come is old.
+const inEveryState = []
+for (const [state, field] of ['requested', 'expired', 'declined', 'cancelled', 'confirmed', 'seated', 'no_show'].flatMap((state) => ['cancelled_at', 'hold_until'].map((field) => [state, field]))) {
+  const one = (await enter(at(FREE, '12:00'), { tableIds: [T1] })).json
+  sql(`UPDATE shopbite_reservation SET cancelled_at = UTC_TIMESTAMP(3), hold_until = UTC_TIMESTAMP(3) + INTERVAL 1 HOUR,
+    state_id = (SELECT s.id FROM state_machine_state s INNER JOIN state_machine m ON m.id = s.state_machine_id WHERE m.technical_name = 'shopbite_reservation.state' AND s.technical_name = '${state}') WHERE id = UNHEX('${one.id}');
+    UPDATE shopbite_reservation SET ${field} = ${field} - INTERVAL 31 DAY WHERE id = UNHEX('${one.id}');
+    DELETE FROM shopbite_reservation_table_assignment`)
+  inEveryState.push([one.id, `${state} ${field}`])
+}
+const ended = ['requested hold_until', 'expired hold_until', 'declined cancelled_at', 'cancelled cancelled_at']
+const isShown = await listed(FREE)
+equal('an old field hides a visit to come only in its own state', inEveryState.filter(([one]) => !isShown.includes(one)).map(([, name]) => name), ended)
+console_('scheduled-task:run-single shopbite.reservation.delete_old')
+const isStored = sql(`SELECT LOWER(HEX(id)) FROM shopbite_reservation`).split('\n')
+equal('an old field deletes a visit to come only in its own state', inEveryState.filter(([one]) => !isStored.includes(one)).map(([, name]) => name), ended)
+clear()
+
 // ---- a repeated cancellation does not wait for the staff
 two = (await ask(at(FREE, '12:00'))).json
 await cancel_(two.code)
