@@ -21,6 +21,7 @@ final readonly class GuestLimits
     private const string ASK = 'shopbite_reservation_ask';
     private const string SEND = 'shopbite_reservation_send';
     private const string SEND_DAILY = 'shopbite_reservation_send_daily';
+    private const string PUSH = 'shopbite_reservation_push';
 
     /** @psalm-suppress PossiblyUnusedMethod Constructed by the container */
     public function __construct(private RateLimiter $limiter)
@@ -60,6 +61,14 @@ final readonly class GuestLimits
     {
         $this->accept(self::SEND, $address);
         $this->accept(self::SEND_DAILY, $address);
+    }
+
+    /**
+     * A new subscription to messages.
+     */
+    public function subscribe(?string $address): void
+    {
+        $this->accept(self::PUSH, $address);
     }
 
     private function accept(string $limit, ?string $address): void

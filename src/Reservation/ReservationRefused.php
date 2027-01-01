@@ -35,6 +35,8 @@ final class ReservationRefused extends \RuntimeException
     public const string NOT_AVAILABLE = 'SHOPBITE__RESERVATION_NOT_AVAILABLE';
     public const string TOO_MANY = 'SHOPBITE__RESERVATION_TOO_MANY_REQUESTS';
     public const string BUSY = 'SHOPBITE__RESERVATION_BUSY';
+    public const string PUSH_OFF = 'SHOPBITE__RESERVATION_PUSH_OFF';
+    public const string PUSH_KEY_CHANGED = 'SHOPBITE__RESERVATION_PUSH_KEY_CHANGED';
 
     /** @var array<string, array{int, string}> status and detail */
     private const array ANSWERS = [
@@ -56,6 +58,8 @@ final class ReservationRefused extends \RuntimeException
         self::TABLES_CHANGED => [Response::HTTP_CONFLICT, 'The tables have been changed meanwhile.'],
         self::NOT_AVAILABLE => [Response::HTTP_CONFLICT, 'Guests cannot ask for this online, or not any more.'],
         self::TOO_MANY => [Response::HTTP_TOO_MANY_REQUESTS, 'Too many requests by this client.'],
+        self::PUSH_OFF => [Response::HTTP_CONFLICT, 'Messages to guests are switched off for this sales channel.'],
+        self::PUSH_KEY_CHANGED => [Response::HTTP_CONFLICT, 'The subscription was made with another key. Subscribe again with this one.'],
         self::BUSY => [Response::HTTP_SERVICE_UNAVAILABLE, 'The reservation book is busy. Send the same request again.'],
     ];
 

@@ -166,9 +166,9 @@ final readonly class ReservationStore
     {
         $this->connection->executeStatement(
             'UPDATE shopbite_reservation_settings
-             SET mode = :mode, durations = :durations, delete_after_days = :days' . self::assignments($settings->onlineColumns()) . ', updated_at = :now
+             SET mode = :mode, durations = :durations, delete_after_days = :days, guest_push = :push' . self::assignments($settings->onlineColumns()) . ', updated_at = :now
              WHERE sales_channel_id = :channel',
-            ['channel' => Uuid::fromHexToBytes($salesChannelId), 'now' => self::stored($now), ...self::settingValues($settings), ...$settings->onlineColumns()],
+            ['channel' => Uuid::fromHexToBytes($salesChannelId), 'now' => self::stored($now), 'push' => (int) $settings->isPushSet(), ...self::settingValues($settings), ...$settings->onlineColumns()],
         );
     }
 

@@ -31,6 +31,12 @@ final class ShopBiteConfigStruct extends Struct
          * @var array{largestGroup: int, daysAhead: int}|null
          */
         public readonly ?array $reservations = null,
+        /**
+         * Only in the answer while guests can have messages about their table.
+         *
+         * @var array{publicKey: string}|null
+         */
+        public readonly ?array $reservationPush = null,
     ) {
     }
 
@@ -43,6 +49,9 @@ final class ShopBiteConfigStruct extends Struct
         $values = parent::jsonSerialize();
         if ($this->reservations === null) {
             unset($values['reservations']);
+        }
+        if ($this->reservationPush === null) {
+            unset($values['reservationPush']);
         }
 
         return $values;

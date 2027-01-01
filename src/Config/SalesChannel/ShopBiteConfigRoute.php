@@ -8,6 +8,7 @@ use function Psl\Type\string;
 
 use ShopBite\Fulfillment\ShippingMethodLeadTimes;
 use ShopBite\Reservation\Guest\GuestDesk;
+use ShopBite\Reservation\Push\GuestDevices;
 use ShopBite\Settings\RestaurantSettings;
 use Shopware\Core\Framework\Plugin\Exception\DecorationPatternException;
 use Shopware\Core\System\SalesChannel\SalesChannelContext;
@@ -25,6 +26,7 @@ final readonly class ShopBiteConfigRoute
         private ShippingMethodLeadTimes $leadTimes,
         private RestaurantSettings $settings,
         private GuestDesk $guests,
+        private GuestDevices $devices,
     ) {
     }
 
@@ -59,6 +61,7 @@ final readonly class ShopBiteConfigRoute
             $this->leadTimes->storefront($salesChannelId, $context->getContext()),
             $settings['preorderDays'],
             $this->guests->form($salesChannelId),
+            $this->devices->form($salesChannelId),
         ));
     }
 

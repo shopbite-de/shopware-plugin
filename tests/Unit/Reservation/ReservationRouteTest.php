@@ -12,6 +12,7 @@ use PHPUnit\Framework\Attributes\UsesClass;
 use PHPUnit\Framework\Attributes\UsesNamespace;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\NullLogger;
 use ShopBite\BusinessHour\BusinessHourCollection;
 use ShopBite\BusinessHour\BusinessHourEntity;
 use ShopBite\BusinessHour\OpeningHours;
@@ -20,6 +21,8 @@ use ShopBite\Holiday\HolidayEntity;
 use ShopBite\Reservation\Api\ReservationRoute;
 use ShopBite\Reservation\BookWork;
 use ShopBite\Reservation\DeferredEvents;
+use ShopBite\Reservation\Push\GuestMessages;
+use ShopBite\Reservation\Push\PushStore;
 use ShopBite\Reservation\ReservationBook;
 use ShopBite\Reservation\ReservationStates;
 use ShopBite\Reservation\ReservationStore;
@@ -39,6 +42,7 @@ use Symfony\Component\Clock\MockClock;
 use Symfony\Component\EventDispatcher\EventDispatcher;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\Messenger\MessageBusInterface;
 use Symfony\Component\Routing\Attribute\Route;
 
 /**
@@ -112,8 +116,9 @@ class ReservationRouteTest extends TestCase
     {
         $calendar = new RestaurantCalendar($this->connection, $this->nothing($this->hours), $this->nothing($this->holidays));
         $store = new ReservationStore($this->connection);
+        $devices = new PushStore($this->connection);
         $this->route = new ReservationRoute(
-            new ReservationBook($store, $calendar, new BookWork($store, $this->stateMachine, $this->events), new MockClock($this->now)),
+            new ReservationBook($store, $calendar, new BookWork($store, $this->stateMachine, $this->events), new GuestMessages($devices, $this->createStub(MessageBusInterface::class), new NullLogger()), $devices, new MockClock($this->now)),
             new BranchBinding($this->connection),
         );
     }
@@ -1133,7 +1138,7 @@ class ReservationRouteTest extends TestCase
 
     public function testTheSettingsNameWhatIsNewOnlyWhileTheBookIsOn(): void
     {
-        self::assertSame(['freeTimes', 'walkIn', 'restore', 'resume', 'requests'], self::json($this->call('settings'))['features'] ?? null);
+        self::assertSame(['freeTimes', 'walkIn', 'restore', 'resume', 'requests', 'push'], self::json($this->call('settings'))['features'] ?? null);
         $this->mode = 'off';
         self::assertSame(['reservations', 'durations', 'deleteAfterDays', 'deletion'], array_keys(self::json($this->call('settings'))));
     }

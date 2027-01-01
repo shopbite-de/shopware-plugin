@@ -9,6 +9,9 @@ use ShopBite\BusinessHour\OpeningHours;
 use ShopBite\Reservation\Deletion\DeleteOldReservationsTask;
 use ShopBite\Reservation\Expiry\ExpireRequestsTask;
 use ShopBite\Reservation\Guest\GuestTimes;
+use ShopBite\Reservation\Push\GuestMessages;
+use ShopBite\Reservation\Push\PushRoundsTask;
+use ShopBite\Reservation\Push\PushStore;
 use Shopware\Core\Framework\Api\Context\AdminApiSource;
 use Shopware\Core\Framework\Context;
 use Shopware\Core\Framework\Uuid\Uuid;
@@ -34,6 +37,8 @@ final readonly class ReservationBook
         private ReservationStore $store,
         private RestaurantCalendar $calendar,
         private BookWork $work,
+        private GuestMessages $messages,
+        private PushStore $devices,
         private ClockInterface $clock = new NativeClock(),
     ) {
     }
@@ -64,8 +69,14 @@ final readonly class ReservationBook
         // Refuses a wrong body before anything is written.
         new ReservationSettings()->with($body);
         $now = $this->clock->now();
-        $this->store->locked($salesChannelId, function (ReservationSettings $settings) use ($salesChannelId, $body, $now): void {
-            $this->store->writeSettings($salesChannelId, $settings->with($body), $now);
+        $sendsPush = $this->store->locked($salesChannelId, function (ReservationSettings $settings) use ($salesChannelId, $body, $now): bool {
+            $changed = $settings->with($body);
+            $this->store->writeSettings($salesChannelId, $changed, $now);
+            if ($settings->sendsPush() && !$changed->sendsPush()) {
+                $this->devices->removeAll($salesChannelId);
+            }
+
+            return $changed->sendsPush();
         }, $now);
         // An update of the plugin that runs with the old container does not register new tasks. Then
         // nothing would ever delete the guest data that is entered from now on. Not with
@@ -75,6 +86,9 @@ final readonly class ReservationBook
             if ($body['reservations'] === ReservationSettings::ONLINE) {
                 $this->store->schedule(ExpireRequestsTask::class, $now);
             }
+        }
+        if ($sendsPush) {
+            $this->store->schedule(PushRoundsTask::class, $now);
         }
 
         return $this->settings($salesChannelId, $timeZone);
@@ -370,7 +384,8 @@ final readonly class ReservationBook
     {
         $hours = $request->startsAt === null ? null : $this->calendar->openingHours($salesChannelId, $timeZone, min($request->startsAt, $this->clock->now()), $context);
 
-        return $this->work->run($salesChannelId, function (ReservationSettings $settings) use ($salesChannelId, $timeZone, $id, $request, $hours, $context): array {
+        $messages = [];
+        $answer = $this->work->run($salesChannelId, function (ReservationSettings $settings) use ($salesChannelId, $timeZone, $id, $request, $hours, $context, &$messages): array {
             self::assertOn($settings);
             $now = $this->clock->now()->setTimezone($timeZone);
             $reservation = $this->existing($salesChannelId, $id, $settings, $now);
@@ -395,9 +410,16 @@ final readonly class ReservationBook
             } catch (ReservationRefused $refused) {
                 throw $refused->errorCode === ReservationRefused::OVER ? new ReservationRefused(ReservationRefused::OVER, ['reservation' => $present]) : $refused;
             }
+            if ($settings->sendsPush()) {
+                $messages = $this->messages->afterStep($reservation, $request->step, $request->startsAt ?? $reservation->startsAt, $timeZone, $now);
+            }
 
             return $this->existing($salesChannelId, $id, $settings, $now)->toArray($timeZone, $now);
         }, $context);
+        // Only now: the change is committed and its lock released.
+        $this->messages->wake($messages);
+
+        return $answer;
     }
 
     private function apply(string $salesChannelId, \DateTimeZone $timeZone, Reservation $reservation, StepRequest $request, ?OpeningHours $hours, ReservationSettings $settings, \DateTimeImmutable $now, Context $context): void

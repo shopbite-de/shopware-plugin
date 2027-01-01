@@ -154,7 +154,7 @@ class ShopBiteConfigRouteTest extends TestCase
 
         $context = $this->context('0190000000007000800000000000b002');
 
-        $config = new ShopBiteConfigRoute($systemConfigService, $this->leadTimes(), new RestaurantSettings($systemConfigService), $this->guestDesk())->load($context)->getObject();
+        $config = new ShopBiteConfigRoute($systemConfigService, $this->leadTimes(), new RestaurantSettings($systemConfigService), $this->guestDesk(), $this->guestDevices())->load($context)->getObject();
 
         $this->assertSame('Hanau', $config->addressCity);
     }
@@ -164,6 +164,8 @@ class ShopBiteConfigRouteTest extends TestCase
         self::assertArrayNotHasKey('reservations', $this->load('0190000000007000800000000000b001', [])->jsonSerialize());
         $online = new ShopBiteConfigStruct(...[...array_filter(get_object_vars($this->load('0190000000007000800000000000b001', [])), static fn (string $name): bool => $name !== 'extensions', \ARRAY_FILTER_USE_KEY), 'reservations' => ['largestGroup' => 4, 'daysAhead' => 60]]);
         self::assertSame(['largestGroup' => 4, 'daysAhead' => 60], $online->jsonSerialize()['reservations']);
+        self::assertArrayNotHasKey('reservationPush', $online->jsonSerialize());
+        self::assertSame(['publicKey' => 'B1'], new ShopBiteConfigStruct(true, reservationPush: ['publicKey' => 'B1'])->jsonSerialize()['reservationPush']);
     }
 
     /**
@@ -179,7 +181,7 @@ class ShopBiteConfigRouteTest extends TestCase
 
         $context = $this->context($salesChannelId);
 
-        return new ShopBiteConfigRoute($systemConfigService, $leadTimes ?? $this->leadTimes(), new RestaurantSettings($systemConfigService), $this->guestDesk())->load($context)->getObject();
+        return new ShopBiteConfigRoute($systemConfigService, $leadTimes ?? $this->leadTimes(), new RestaurantSettings($systemConfigService), $this->guestDesk(), $this->guestDevices())->load($context)->getObject();
     }
 
     private function leadTimes(): ShippingMethodLeadTimes

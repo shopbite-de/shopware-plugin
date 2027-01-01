@@ -213,7 +213,7 @@ final readonly class GuestDesk
         $timeZone = $this->timeZone($salesChannelId);
         $now = $this->clock->now();
 
-        return self::shown($this->existing($salesChannelId, $this->idOf($code), $settings, $now), $timeZone, $now);
+        return $this->show($this->theirs($salesChannelId, GuestKey::code($code), $settings, $now), GuestKey::code($code), $timeZone, $now);
     }
 
     /**
@@ -249,7 +249,7 @@ final readonly class GuestDesk
         $timeZone = $this->timeZone($salesChannelId);
         $now = $this->clock->now();
 
-        return self::listed($this->existing($salesChannelId, $id, $settings, $now, $customerId), $timeZone, $now);
+        return $this->show($this->theirs($salesChannelId, GuestKey::customer($customerId, $id), $settings, $now), GuestKey::customer($customerId, $id), $timeZone, $now);
     }
 
     /**
@@ -257,7 +257,7 @@ final readonly class GuestDesk
      */
     public function cancelOfCustomer(string $salesChannelId, string $customerId, string $id, Context $context): array
     {
-        return $this->cancelId($salesChannelId, $this->settingsWhenOn($salesChannelId), $id, $customerId, $context, self::listed(...));
+        return $this->cancelWith($salesChannelId, GuestKey::customer($customerId, $id), $context);
     }
 
     /**
@@ -265,52 +265,68 @@ final readonly class GuestDesk
      */
     public function cancel(string $salesChannelId, #[\SensitiveParameter] string $code, Context $context): array
     {
-        return $this->cancelId($salesChannelId, $this->settingsWhenOn($salesChannelId), $this->idOf($code), null, $context, self::shown(...));
+        return $this->cancelWith($salesChannelId, GuestKey::code($code), $context);
     }
 
     /**
-     * @param ?string $customerId null = whoever has the code
-     * @param \Closure(Reservation, \DateTimeZone, \DateTimeImmutable): array<string, mixed> $show
+     * The reservation this key opens: for everything a guest does with one that is there.
+     */
+    public function theirs(string $salesChannelId, GuestKey $key, ReservationSettings $settings, \DateTimeImmutable $now): Reservation
+    {
+        $id = $key->id ?? $this->code->reservationId($key->code) ?? throw new ReservationRefused(ReservationRefused::NOT_FOUND);
+
+        return $this->existing($salesChannelId, $id, $settings, $now, $key->customerId);
+    }
+
+    /**
+     * What whoever has the key sees of it.
      *
      * @return array<string, mixed>
      */
-    private function cancelId(string $salesChannelId, ReservationSettings $settings, string $id, ?string $customerId, Context $context, \Closure $show): array
+    public function show(Reservation $reservation, GuestKey $key, \DateTimeZone $timeZone, \DateTimeImmutable $now): array
     {
+        return $key->customerId === null ? self::shown($reservation, $timeZone, $now) : self::listed($reservation, $timeZone, $now);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function cancelWith(string $salesChannelId, GuestKey $key, Context $context): array
+    {
+        $settings = $this->settingsWhenOn($salesChannelId);
         $timeZone = $this->timeZone($salesChannelId);
         $now = $this->clock->now();
         // Without the lock first: the staff waits for it, and most repetitions change nothing.
-        $reservation = $this->existing($salesChannelId, $id, $settings, $now, $customerId);
-        if (!self::canCancel($reservation, $timeZone, $now, $show)) {
-            return $show($reservation, $timeZone, $now);
+        $reservation = $this->theirs($salesChannelId, $key, $settings, $now);
+        if (!$this->canCancel($reservation, $key, $timeZone, $now)) {
+            return $this->show($reservation, $key, $timeZone, $now);
         }
 
-        return $this->work->run($salesChannelId, function (ReservationSettings $settings) use ($salesChannelId, $timeZone, $id, $customerId, $context, $show): array {
+        return $this->work->run($salesChannelId, function (ReservationSettings $settings) use ($salesChannelId, $timeZone, $key, $context): array {
             self::assertOn($settings);
             $now = $this->clock->now();
-            $reservation = $this->existing($salesChannelId, $id, $settings, $now, $customerId);
-            if (!self::canCancel($reservation, $timeZone, $now, $show)) {
-                return $show($reservation, $timeZone, $now);
+            $reservation = $this->theirs($salesChannelId, $key, $settings, $now);
+            if (!$this->canCancel($reservation, $key, $timeZone, $now)) {
+                return $this->show($reservation, $key, $timeZone, $now);
             }
-            $this->store->update($id, Step::Cancel, ['cancelled_at' => $now, 'cancelled_by' => Reservation::BY_GUEST, 'hold_until' => null], $now);
-            $this->work->transition($id, ReservationStates::ACTION_CANCEL, $context);
+            $this->store->update($reservation->id, Step::Cancel, ['cancelled_at' => $now, 'cancelled_by' => Reservation::BY_GUEST, 'hold_until' => null], $now);
+            $this->work->transition($reservation->id, ReservationStates::ACTION_CANCEL, $context);
 
-            return $show($this->existing($salesChannelId, $id, $settings, $now), $timeZone, $now);
+            return $this->show($this->existing($salesChannelId, $reservation->id, $settings, $now), $key, $timeZone, $now);
         }, $context);
     }
 
     /**
      * False when that has happened already.
      *
-     * @param \Closure(Reservation, \DateTimeZone, \DateTimeImmutable): array<string, mixed> $show
-     *
      * @throws ReservationRefused when it is too late
      */
-    private static function canCancel(Reservation $reservation, \DateTimeZone $timeZone, \DateTimeImmutable $now, \Closure $show): bool
+    private function canCancel(Reservation $reservation, GuestKey $key, \DateTimeZone $timeZone, \DateTimeImmutable $now): bool
     {
         return match (ReservationSteps::guestCancels($reservation, $now)) {
             StepDecision::Apply => true,
             StepDecision::Same => false,
-            default => throw new ReservationRefused(ReservationRefused::STEP_NOT_POSSIBLE, ['reservation' => $show($reservation, $timeZone, $now)]),
+            default => throw new ReservationRefused(ReservationRefused::STEP_NOT_POSSIBLE, ['reservation' => $this->show($reservation, $key, $timeZone, $now)]),
         };
     }
 
@@ -508,11 +524,6 @@ final readonly class GuestDesk
         $shown = self::shown($reservation, $timeZone, $now);
 
         return ['id' => $reservation->id, 'isUpcoming' => $shown['canCancel'] === true || $shown['state'] === ReservationStates::CONFIRMED, ...$shown];
-    }
-
-    private function idOf(#[\SensitiveParameter] string $code): string
-    {
-        return $this->code->reservationId($code) ?? throw new ReservationRefused(ReservationRefused::NOT_FOUND);
     }
 
     private function existing(string $salesChannelId, string $id, ReservationSettings $settings, \DateTimeImmutable $now, ?string $customerId = null): Reservation
