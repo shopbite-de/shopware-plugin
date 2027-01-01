@@ -182,7 +182,7 @@ The reservation book of a restaurant: rooms, tables and reservations that the st
 
 The plugin decides, the client only shows: which table is free, which one fits best, what is within the opening hours and which step is possible.
 
-After an update of the plugin run `bin/console plugin:update ShopBitePlugin` as soon as the new code is in place: until then the new columns are missing, and the staff's list of a day answers 500.
+After an update of the plugin run `bin/console plugin:update ShopBitePlugin` as soon as the new code is in place: until then the new columns are missing, and the staff's list of a day answers 500. The version that brings the [tables in the account](#in-the-account-of-a-customer) needs its migration before the first visitor: without the column `customer_id` requests of logged-in customers, the routes of the account and every change of the state of a reservation (the staff confirms, a guest cancels) answer 500. Shopware's deployment helper runs the migration before the new code gets visitors when it runs before the web server starts.
 
 ### Routes
 
@@ -689,7 +689,7 @@ Whose table it is:
 - It is the login at the start of the request. Logged out or logged in as somebody else meanwhile: the request goes on with the login it began with.
 - None: asked for before the login (also when the same attempt is sent again after it), asked for as a customer without an account, entered by the staff. Nothing is ever matched by name or number.
 - A customer who is bound to a sales channel is logged in there only. Every sales channel shows its own tables.
-- The account is deleted, by the customer or in the Administration: the link is gone at once, the reservation stays for the staff and the code until its [deletion](#deletion). A request that is under way is stored without the link; a cancellation that waits gets 404 and changes nothing.
+- The account is deleted, by the customer or in the Administration: the link is gone at once, the reservation stays for the staff and the code until its [deletion](#deletion). A request that is under way is stored without the link; a cancellation that waits gets 404 and changes nothing. On MariaDB the deletion itself can fail (error 1020) when one of the customer's reservations changes at the same moment: account and link stay, and deleting again works. This comes from the foreign key (`ON DELETE SET NULL`) and was seen with plain SQL only.
 - The staff does not see whether a request came from an account.
 
 #### Limits

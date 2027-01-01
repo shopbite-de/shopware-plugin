@@ -1,9 +1,10 @@
-# What one client can do without a login on the routes for table requests (Reservation/Guest/GuestLimits.php).
+# What one client can do on the routes for table requests, without a login and in the account of a customer
+# (Reservation/Guest/GuestLimits.php).
 # A shop changes a limit under the same name in its own config/packages/shopware.yaml.
 shopware:
     api:
         rate_limiter:
-            # every call: options, request, status, cancel
+            # every call: options, request, status, cancel, and the three routes of the account
             shopbite_reservation_ask:
                 enabled: true
                 policy: 'sliding_window'
