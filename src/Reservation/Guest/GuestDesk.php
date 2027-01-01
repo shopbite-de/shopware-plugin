@@ -24,8 +24,9 @@ use Shopware\Core\Framework\Uuid\Uuid;
 use Symfony\Component\Clock\NativeClock;
 
 /**
- * What guests do with the reservation book, without a login: ask what is free, send a request, look
- * at it and cancel it. Every request waits for the staff (ReservationBook::step()).
+ * What guests do with the reservation book: ask what is free, send a request, look at it and cancel
+ * it, with its code and without a login, or as the customer who was logged in when asking. Every
+ * request waits for the staff (ReservationBook::step()).
  *
  * Answers are arrays in the shape of the README. They name the guest's own reservation, but no name
  * and no number, and of other guests only that a time is taken.
@@ -53,12 +54,37 @@ use Symfony\Component\Clock\NativeClock;
  *   whether that number has asked for a table nor keep its owner out. The staff sees how many
  *   requests have the same one (Reservation::$sameNumber).
  * - The times in a refusal are found after the lock is released.
+ *
+ * Whose reservation it is (`customer_id`), on top of the states in ReservationSteps. Without a link
+ * only the code opens it, and the code opens it with a link too:
+ *
+ * | event                                         | the link afterwards                               |
+ * | --------------------------------------------- | ------------------------------------------------- |
+ * | a request, logged in with an account          | that customer, by the login at the start of the request |
+ * | a request without a login, or as a customer of Shopware without an account (`guest`) | none   |
+ * | an entry of the staff                         | none                                              |
+ * | the stored attempt is sent again              | as it was: none stays none, and nobody takes it over |
+ * | logout, login as somebody else or a new token, before or during the request | as it was; the request goes on with the login it began with |
+ * | the account is deleted, before or during the request | none; the request itself is stored like one without a login |
+ * | the staff or the guest changes the reservation | as it was                                        |
+ * | the deletion period is over                   | gone with the reservation                         |
+ *
+ * What a customer may do with an id (list, status, cancel):
+ *
+ * | the reservation                               | answer                                            |
+ * | --------------------------------------------- | ------------------------------------------------- |
+ * | theirs, of this sales channel                 | the same as with its code, by the same code       |
+ * | of somebody else, without a link, of another sales channel, past its deletion period, unknown, no id at all | the same 404 |
+ * | theirs, the account is deleted while the cancellation waits for the lock | 404, nothing is cancelled |
+ * | theirs, the account is deleted while the cancellation writes | cancelled, or 503 and the same again is 404 |
+ *
+ * - Two cancellations at once, or one while the staff answers: the lock orders them as with the code.
+ * - `off` is off here too, `book` takes nothing away (row 3 concerns new requests only).
  */
 final readonly class GuestDesk
 {
     /** Unanswered requests of one restaurant. */
     public const int MAX_OPEN = 20;
-
 
     private const int MAX_OPTIONS = 4;
     private const int MINUTES_BETWEEN = 30;
@@ -119,9 +145,11 @@ final readonly class GuestDesk
     }
 
     /**
+     * @param ?string $customerId of the login, never from the body
+     *
      * @return array{array<string, mixed>, bool} the reservation with its code, and whether this request made it
      */
-    public function request(string $salesChannelId, Entry $entry, ?string $address, Context $context): array
+    public function request(string $salesChannelId, Entry $entry, ?string $address, Context $context, ?string $customerId = null): array
     {
         $settings = $this->settingsWhenOn($salesChannelId);
         $timeZone = $this->timeZone($salesChannelId);
@@ -137,8 +165,10 @@ final readonly class GuestDesk
             $this->limits->send($address);
             // Read before the lock like for an entry of the staff, and slow enough to stay out of it.
             $hours = $this->calendar->openingHours($salesChannelId, $timeZone, $this->clock->now(), $context);
-            $answer = $this->work->run($salesChannelId, function (ReservationSettings $settings) use ($salesChannelId, $timeZone, $entry, $hours): array|string|null {
+            $answer = $this->work->run($salesChannelId, function (ReservationSettings $settings) use ($salesChannelId, $timeZone, $entry, $hours, $customerId): array|string|null {
                 self::assertOn($settings);
+                // Before the first read that does not lock: it would show the account as it was then.
+                $customerId = $customerId === null ? null : $this->store->lockCustomer($customerId);
                 $stored = $this->ofAttempt($salesChannelId, $timeZone, $entry, $settings);
                 if ($stored !== null) {
                     return [$stored, false];
@@ -155,7 +185,7 @@ final readonly class GuestDesk
                 }
                 $id = Uuid::randomHex();
                 $endsAt = VisitTime::after($entry->startsAt, $settings->minutesFor($entry->people));
-                $this->store->insert($salesChannelId, $id, $entry, $times->dayOf($entry->startsAt)->format('Y-m-d'), $endsAt, $now, $times->holdUntil($entry->startsAt));
+                $this->store->insert($salesChannelId, $id, $entry, $times->dayOf($entry->startsAt)->format('Y-m-d'), $endsAt, $now, $times->holdUntil($entry->startsAt), $customerId);
                 $this->store->assign($id, [$table->id]);
 
                 return [$this->withCode($this->existing($salesChannelId, $id, $settings, $now), $timeZone, $now), true];
@@ -186,45 +216,100 @@ final readonly class GuestDesk
     }
 
     /**
+     * What the customer has asked for while logged in: first what is to come, the next one at the top,
+     * then the others, the latest visit at the top.
+     *
+     * @return array<string, mixed>
+     */
+    public function listOfCustomer(string $salesChannelId, string $customerId, int $page, int $limit): array
+    {
+        $settings = $this->settingsWhenOn($salesChannelId);
+        $timeZone = $this->timeZone($salesChannelId);
+        $now = $this->clock->now();
+        $keptSince = $settings->keptSince($now);
+
+        return [
+            ...$this->store->countOfCustomer($salesChannelId, $customerId, $keptSince, $now),
+            'page' => $page,
+            'limit' => $limit,
+            'reservations' => array_map(
+                static fn (Reservation $reservation): array => self::listed($reservation, $timeZone, $now),
+                $this->store->ofCustomer($salesChannelId, $customerId, $limit, $limit * ($page - 1), $keptSince, $now),
+            ),
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function statusOfCustomer(string $salesChannelId, string $customerId, string $id): array
+    {
+        $settings = $this->settingsWhenOn($salesChannelId);
+        $timeZone = $this->timeZone($salesChannelId);
+        $now = $this->clock->now();
+
+        return self::listed($this->existing($salesChannelId, $id, $settings, $now, $customerId), $timeZone, $now);
+    }
+
+    /**
+     * @return array<string, mixed> the reservation as it is afterwards
+     */
+    public function cancelOfCustomer(string $salesChannelId, string $customerId, string $id, Context $context): array
+    {
+        return $this->cancelId($salesChannelId, $this->settingsWhenOn($salesChannelId), $id, $customerId, $context, self::listed(...));
+    }
+
+    /**
      * @return array<string, mixed> the reservation as it is afterwards
      */
     public function cancel(string $salesChannelId, #[\SensitiveParameter] string $code, Context $context): array
     {
-        $settings = $this->settingsWhenOn($salesChannelId);
-        $id = $this->idOf($code);
+        return $this->cancelId($salesChannelId, $this->settingsWhenOn($salesChannelId), $this->idOf($code), null, $context, self::shown(...));
+    }
+
+    /**
+     * @param ?string $customerId null = whoever has the code
+     * @param \Closure(Reservation, \DateTimeZone, \DateTimeImmutable): array<string, mixed> $show
+     *
+     * @return array<string, mixed>
+     */
+    private function cancelId(string $salesChannelId, ReservationSettings $settings, string $id, ?string $customerId, Context $context, \Closure $show): array
+    {
         $timeZone = $this->timeZone($salesChannelId);
         $now = $this->clock->now();
         // Without the lock first: the staff waits for it, and most repetitions change nothing.
-        $reservation = $this->existing($salesChannelId, $id, $settings, $now);
-        if (!self::canCancel($reservation, $timeZone, $now)) {
-            return self::shown($reservation, $timeZone, $now);
+        $reservation = $this->existing($salesChannelId, $id, $settings, $now, $customerId);
+        if (!self::canCancel($reservation, $timeZone, $now, $show)) {
+            return $show($reservation, $timeZone, $now);
         }
 
-        return $this->work->run($salesChannelId, function (ReservationSettings $settings) use ($salesChannelId, $timeZone, $id, $context): array {
+        return $this->work->run($salesChannelId, function (ReservationSettings $settings) use ($salesChannelId, $timeZone, $id, $customerId, $context, $show): array {
             self::assertOn($settings);
             $now = $this->clock->now();
-            $reservation = $this->existing($salesChannelId, $id, $settings, $now);
-            if (!self::canCancel($reservation, $timeZone, $now)) {
-                return self::shown($reservation, $timeZone, $now);
+            $reservation = $this->existing($salesChannelId, $id, $settings, $now, $customerId);
+            if (!self::canCancel($reservation, $timeZone, $now, $show)) {
+                return $show($reservation, $timeZone, $now);
             }
             $this->store->update($id, Step::Cancel, ['cancelled_at' => $now, 'cancelled_by' => Reservation::BY_GUEST, 'hold_until' => null], $now);
             $this->work->transition($id, ReservationStates::ACTION_CANCEL, $context);
 
-            return self::shown($this->existing($salesChannelId, $id, $settings, $now), $timeZone, $now);
+            return $show($this->existing($salesChannelId, $id, $settings, $now), $timeZone, $now);
         }, $context);
     }
 
     /**
      * False when that has happened already.
      *
+     * @param \Closure(Reservation, \DateTimeZone, \DateTimeImmutable): array<string, mixed> $show
+     *
      * @throws ReservationRefused when it is too late
      */
-    private static function canCancel(Reservation $reservation, \DateTimeZone $timeZone, \DateTimeImmutable $now): bool
+    private static function canCancel(Reservation $reservation, \DateTimeZone $timeZone, \DateTimeImmutable $now, \Closure $show): bool
     {
         return match (ReservationSteps::guestCancels($reservation, $now)) {
             StepDecision::Apply => true,
             StepDecision::Same => false,
-            default => throw new ReservationRefused(ReservationRefused::STEP_NOT_POSSIBLE, ['reservation' => self::shown($reservation, $timeZone, $now)]),
+            default => throw new ReservationRefused(ReservationRefused::STEP_NOT_POSSIBLE, ['reservation' => $show($reservation, $timeZone, $now)]),
         };
     }
 
@@ -408,14 +493,30 @@ final readonly class GuestDesk
         ];
     }
 
+    /**
+     * What the customer sees of it. Without the code: that is for whoever has no login, and a link that
+     * is passed on must not come out of an account.
+     *
+     * To come (ReservationStore::UPCOMING has the same rule) is what the guest can still cancel, and a
+     * visit that goes on.
+     *
+     * @return array<string, mixed>
+     */
+    private static function listed(Reservation $reservation, \DateTimeZone $timeZone, \DateTimeImmutable $now): array
+    {
+        $shown = self::shown($reservation, $timeZone, $now);
+
+        return ['id' => $reservation->id, 'isUpcoming' => $shown['canCancel'] === true || $shown['state'] === ReservationStates::CONFIRMED, ...$shown];
+    }
+
     private function idOf(#[\SensitiveParameter] string $code): string
     {
         return $this->code->reservationId($code) ?? throw new ReservationRefused(ReservationRefused::NOT_FOUND);
     }
 
-    private function existing(string $salesChannelId, string $id, ReservationSettings $settings, \DateTimeImmutable $now): Reservation
+    private function existing(string $salesChannelId, string $id, ReservationSettings $settings, \DateTimeImmutable $now, ?string $customerId = null): Reservation
     {
-        return $this->store->find($salesChannelId, $id, $settings->keptSince($now), $now) ?? throw new ReservationRefused(ReservationRefused::NOT_FOUND);
+        return $this->store->find($salesChannelId, $id, $settings->keptSince($now), $now, $customerId) ?? throw new ReservationRefused(ReservationRefused::NOT_FOUND);
     }
 
     private function times(string $salesChannelId, \DateTimeZone $timeZone, ReservationSettings $settings, Context $context): GuestTimes

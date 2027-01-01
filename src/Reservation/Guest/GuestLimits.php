@@ -7,6 +7,7 @@ namespace ShopBite\Reservation\Guest;
 use ShopBite\Reservation\ReservationRefused;
 use Shopware\Core\Framework\RateLimiter\Exception\RateLimitExceededException;
 use Shopware\Core\Framework\RateLimiter\RateLimiter;
+use Symfony\Component\HttpFoundation\JsonResponse;
 
 /**
  * What one client can cause, with Shopware's rate limiter. The limits are in
@@ -27,7 +28,25 @@ final readonly class GuestLimits
     }
 
     /**
-     * Every call of a guest route, before anything is read.
+     * The answer of a guest route. The limit of the client comes before anything is read.
+     *
+     * @param callable(): array<string, mixed> $work
+     */
+    public function answer(?string $address, callable $work): JsonResponse
+    {
+        try {
+            $this->ask($address);
+            $response = new JsonResponse($work());
+        } catch (ReservationRefused $refused) {
+            $response = $refused->toResponse();
+        }
+        $response->headers->set('Cache-Control', 'no-store, private');
+
+        return $response;
+    }
+
+    /**
+     * Every call of a guest route.
      */
     public function ask(?string $address): void
     {

@@ -524,7 +524,7 @@ What a reservation has it keeps: its own tables count as available to it when th
 
 ### Table requests by guests
 
-With `reservations: online` guests ask for a table in the shop, without a login. It is a request: the plugin holds a table for it, and it counts once the staff confirms it. Nothing is confirmed on its own.
+With `reservations: online` guests ask for a table in the shop, without a login. Who is logged in can do the same, and finds the table in the account as well, see [In the account of a customer](#in-the-account-of-a-customer). It is a request: the plugin holds a table for it, and it counts once the staff confirms it. Nothing is confirmed on its own.
 
 Store API, all `POST` with a JSON body, all answers with `Cache-Control: no-store, private`:
 
@@ -535,7 +535,7 @@ Store API, all `POST` with a JSON body, all answers with `Cache-Control: no-stor
 | `/store-api/shopbite/reservation/status` | what has become of it |
 | `/store-api/shopbite/reservation/cancel` | the guest does not come |
 
-| Setting | `options`, a new request | `status`, `cancel`, and a stored request sent again |
+| Setting | `options`, a new request | `status`, `cancel`, a stored request sent again, and the account |
 | --- | --- | --- |
 | `online` | yes | yes |
 | `book` | 409 `SHOPBITE__RESERVATIONS_OFF` | yes |
@@ -632,11 +632,71 @@ Both take `{"code": "..."}` and answer 200:
 
 `cancel` is possible until the visit begins, while `canCancel` is `true`; later it is 409 `SHOPBITE__RESERVATION_STEP_NOT_POSSIBLE` with the status in `meta.reservation`. Again after a lost answer it gives the same. An unknown code, a wrong one, one of another sales channel and that of a deleted reservation all get the same 404 `SHOPBITE__RESERVATION_NOT_FOUND`.
 
+#### In the account of a customer
+
+A request that is sent with the context token of a logged-in customer belongs to that customer. Nothing in the body says so, and the answer is the same as without a login. The routes need a login with an account (`sw-context-token`), and are `POST` with a JSON body, `Cache-Control: no-store, private`:
+
+| Route | |
+| --- | --- |
+| `/store-api/shopbite/account/reservations` | their tables in this sales channel, in pages |
+| `/store-api/shopbite/account/reservations/{id}` | one of them |
+| `/store-api/shopbite/account/reservations/{id}/cancel` | they do not come |
+
+The list takes `{"page": 1, "limit": 20}`, both optional, `page` up to 1000 and `limit` up to 50:
+
+```json
+{
+  "total": 1,
+  "upcoming": 1,
+  "page": 1,
+  "limit": 20,
+  "reservations": [
+    {
+      "id": "01a2d234934e76c8814ec8b7249bba30",
+      "isUpcoming": true,
+      "state": "requested",
+      "timeZone": "Europe/Berlin",
+      "day": "2027-01-02",
+      "startsAt": "2027-01-02T19:30:00+01:00",
+      "endsAt": "2027-01-02T21:00:00+01:00",
+      "people": 2,
+      "tables": [{"name": "T1", "roomName": "Main room"}],
+      "holdUntil": "2027-01-02T17:42:10+01:00",
+      "canCancel": true
+    }
+  ]
+}
+```
+
+- `total` and `upcoming` count all pages. Upcoming ones come first, the next visit at the top; then the others, the latest visit at the top.
+- `isUpcoming`: the customer can still cancel it, or the visit goes on. So `requested`, `confirmed`, and `expired` until the visit would have begun; never `cancelled`, `declined` or `over`, also when the day is still to come.
+- An entry is the [status](#status-and-cancellation) with `id` and `isUpcoming`, also as the answer of the two other routes. It has no name, number, note or `code`. Like there, `tables` is empty for all but `requested` and `confirmed`.
+- `cancel` follows the rules of the code, and the staff sees it the same way.
+- The code of such a request goes on working without a login.
+
+| Answer | |
+| --- | --- |
+| 403 `FRAMEWORK__ROUTING_CUSTOMER_NOT_LOGGED_IN` | nobody is logged in, or a customer without an account (ordered as a guest) |
+| 404 `SHOPBITE__RESERVATION_NOT_FOUND` | not theirs, of another sales channel, deleted, unknown, or no id: always the same |
+| 404 with the code `0` | an older plugin that does not have these routes |
+| 409 `SHOPBITE__RESERVATIONS_OFF` | the setting is `off`. With `book` all three still answer |
+| 400, 409, 429, 503 otherwise | as for the routes with the code; `meta.reservation` of a refused cancellation is an entry |
+
+A shop shows the overview while guests can ask online (`reservations` in the config) or `upcoming` is not 0, and hides it on the 404 of an older plugin and on the 409.
+
+Whose table it is:
+
+- It is the login at the start of the request. Logged out or logged in as somebody else meanwhile: the request goes on with the login it began with.
+- None: asked for before the login (also when the same attempt is sent again after it), asked for as a customer without an account, entered by the staff. Nothing is ever matched by name or number.
+- A customer who is bound to a sales channel is logged in there only. Every sales channel shows its own tables.
+- The account is deleted, by the customer or in the Administration: the link is gone at once, the reservation stays for the staff and the code until its [deletion](#deletion). A request that is under way is stored without the link; a cancellation that waits gets 404 and changes nothing.
+- The staff does not see whether a request came from an account.
+
 #### Limits
 
 | What | Limit | Over it |
 | --- | --- | --- |
-| calls of the four routes by one client | 60 a minute | 429 |
+| calls of the four routes and those of the account by one client | 60 a minute | 429 |
 | requests by one client that could get a table | 3 in 10 minutes, 10 a day | 429 |
 | unanswered requests of a restaurant | 20 | 409, reason `tooManyRequests` |
 | tables held by unanswered requests at one time | half of the active ones, rounded up | 409, the time is `taken` |

@@ -34,6 +34,12 @@ final readonly class ReservationStore
     private const int NO_SUCH_SAVEPOINT = 1305;
 
     /**
+     * MariaDB from 11.6.2: a row has changed since this transaction began to read. Somebody wrote it
+     * without the lock of the book, as the deletion of a customer does (`customer_id`).
+     */
+    private const int ROW_HAS_CHANGED = 1020;
+
+    /**
      * When a reservation counts as ended for its deletion: a cancelled or declined one at
      * `cancelled_at`, a request nobody answered with its hold time, every other one with its visit.
      *
@@ -50,11 +56,18 @@ final readonly class ReservationStore
     /** What the staff can still answer. */
     private const string UNANSWERED = self::WAITING . ' AND r.hold_until IS NOT NULL AND r.starts_at > :now';
 
+    /** What its guest can still cancel, and a visit that goes on: GuestDesk::listed(). */
+    private const string UPCOMING = "((s.technical_name IN ('" . ReservationStates::REQUESTED . "', '" . ReservationStates::EXPIRED . "', '" . ReservationStates::CONFIRMED . "') AND r.starts_at > :now)"
+        . " OR (r.ends_at > :now AND (s.technical_name = '" . ReservationStates::CONFIRMED . "' OR (s.technical_name = '" . ReservationStates::SEATED . "' AND r.freed_at IS NULL))))";
+
     /** The states that take tables, a request only while its hold time runs. */
     private const string TAKES_TABLES = 's.technical_name IN (:blocking) AND (s.technical_name <> :requested OR r.hold_until > :now)';
 
     /** Until when a reservation takes its tables. */
     private const string TAKEN_UNTIL = "LEAST(r.ends_at, COALESCE(CASE WHEN s.technical_name = '" . ReservationStates::SEATED . "' THEN r.freed_at END, r.ends_at))";
+
+    private const string OF_CUSTOMER = 'FROM shopbite_reservation r INNER JOIN state_machine_state s ON s.id = r.state_id
+             WHERE r.customer_id = :customer AND r.sales_channel_id = :channel AND ' . self::ENDED . ' >= :keptSince';
 
     private const array IDS = ['ids' => ArrayParameterType::BINARY, 'blocking' => ArrayParameterType::STRING];
 
@@ -127,7 +140,7 @@ final readonly class ReservationStore
     private static function isLostLock(\Throwable $exception): bool
     {
         for ($cause = $exception; $cause !== null; $cause = $cause->getPrevious()) {
-            if ($cause instanceof RetryableException || ($cause instanceof DriverException && $cause->getCode() === self::NO_SUCH_SAVEPOINT)) {
+            if ($cause instanceof RetryableException || ($cause instanceof DriverException && \in_array($cause->getCode(), [self::NO_SUCH_SAVEPOINT, self::ROW_HAS_CHANGED], true))) {
                 return true;
             }
         }
@@ -159,12 +172,68 @@ final readonly class ReservationStore
         );
     }
 
-    public function find(string $salesChannelId, string $id, \DateTimeImmutable $keptSince, \DateTimeImmutable $now): ?Reservation
+    /**
+     * @param ?string $customerId only when it is theirs; null = whosever it is
+     */
+    public function find(string $salesChannelId, string $id, \DateTimeImmutable $keptSince, \DateTimeImmutable $now, ?string $customerId = null): ?Reservation
     {
-        return $this->reservations($salesChannelId, 'r.sales_channel_id = :channel AND r.id = :id', [
+        return $this->reservations($salesChannelId, 'r.sales_channel_id = :channel AND r.id = :id' . ($customerId === null ? '' : ' AND r.customer_id = :customer'), [
             'channel' => Uuid::fromHexToBytes($salesChannelId),
             'id' => Uuid::fromHexToBytes($id),
+            ...($customerId === null ? [] : ['customer' => Uuid::fromHexToBytes($customerId)]),
         ], $keptSince, $now)[0] ?? null;
+    }
+
+    /**
+     * @return list<Reservation> what is to come first, the next one at the top, then the others, the latest visit at the top
+     */
+    public function ofCustomer(string $salesChannelId, string $customerId, int $limit, int $offset, \DateTimeImmutable $keptSince, \DateTimeImmutable $now): array
+    {
+        /** @var list<string> $ids binary */
+        $ids = $this->connection->fetchFirstColumn(
+            'SELECT r.id ' . self::OF_CUSTOMER . '
+             ORDER BY ' . self::UPCOMING . ' DESC, CASE WHEN ' . self::UPCOMING . ' THEN r.starts_at END, r.starts_at DESC, r.id
+             LIMIT ' . $limit . ' OFFSET ' . $offset,
+            self::ofCustomerParameters($salesChannelId, $customerId, $keptSince, $now),
+        );
+
+        return $this->inOrder($salesChannelId, $ids, $keptSince, $now);
+    }
+
+    /**
+     * @return array{total: int, upcoming: int}
+     */
+    public function countOfCustomer(string $salesChannelId, string $customerId, \DateTimeImmutable $keptSince, \DateTimeImmutable $now): array
+    {
+        $row = $this->connection->fetchAssociative(
+            'SELECT COUNT(*) AS total, COUNT(CASE WHEN ' . self::UPCOMING . ' THEN 1 END) AS upcoming ' . self::OF_CUSTOMER,
+            self::ofCustomerParameters($salesChannelId, $customerId, $keptSince, $now),
+        );
+
+        return ['total' => int()->coerce($row['total'] ?? 0), 'upcoming' => int()->coerce($row['upcoming'] ?? 0)];
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private static function ofCustomerParameters(string $salesChannelId, string $customerId, \DateTimeImmutable $keptSince, \DateTimeImmutable $now): array
+    {
+        return [
+            'customer' => Uuid::fromHexToBytes($customerId),
+            'channel' => Uuid::fromHexToBytes($salesChannelId),
+            'keptSince' => self::stored($keptSince),
+            'now' => self::stored($now),
+        ];
+    }
+
+    /**
+     * Keeps the account from being deleted until the transaction ends. Only inside locked().
+     *
+     * @return ?string null when it is deleted already
+     */
+    public function lockCustomer(string $customerId): ?string
+    {
+        return $this->connection->fetchOne('SELECT 1 FROM customer WHERE id = :customer LOCK IN SHARE MODE', ['customer' => Uuid::fromHexToBytes($customerId)]) === false ? null : $customerId;
     }
 
     public function idOfAttempt(string $salesChannelId, string $attemptId): ?string
@@ -207,6 +276,17 @@ final readonly class ReservationStore
              LIMIT ' . $limit,
             ['channel' => Uuid::fromHexToBytes($salesChannelId), 'now' => self::stored($now), 'keptSince' => self::stored($keptSince), 'requested' => ReservationStates::REQUESTED],
         );
+
+        return $this->inOrder($salesChannelId, $ids, $keptSince, $now);
+    }
+
+    /**
+     * @param list<string> $ids binary
+     *
+     * @return list<Reservation> in the order of the ids, without those that are gone meanwhile
+     */
+    private function inOrder(string $salesChannelId, array $ids, \DateTimeImmutable $keptSince, \DateTimeImmutable $now): array
+    {
         if ($ids === []) {
             return [];
         }
@@ -323,13 +403,14 @@ final readonly class ReservationStore
 
     /**
      * @param \DateTimeImmutable|null $holdUntil null = confirmed, else a request of a guest that holds its table until then
+     * @param ?string                 $customerId who was logged in, from lockCustomer(); entries of the staff have none
      */
-    public function insert(string $salesChannelId, string $id, Entry $entry, string $day, \DateTimeImmutable $endsAt, \DateTimeImmutable $now, ?\DateTimeImmutable $holdUntil = null): void
+    public function insert(string $salesChannelId, string $id, Entry $entry, string $day, \DateTimeImmutable $endsAt, \DateTimeImmutable $now, ?\DateTimeImmutable $holdUntil = null, ?string $customerId = null): void
     {
         $this->connection->executeStatement(
             'INSERT INTO shopbite_reservation
-                (id, sales_channel_id, state_id, attempt_id, revision, day, starts_at, ends_at, people, name, phone, note, is_online, hold_until, created_at)
-             SELECT :id, :channel, s.id, :attempt, 1, :day, :startsAt, :endsAt, :people, :name, :phone, :note, :isOnline, :holdUntil, :now
+                (id, sales_channel_id, state_id, attempt_id, revision, day, starts_at, ends_at, people, name, phone, note, is_online, hold_until, created_at' . ($customerId === null ? '' : ', customer_id') . ')
+             SELECT :id, :channel, s.id, :attempt, 1, :day, :startsAt, :endsAt, :people, :name, :phone, :note, :isOnline, :holdUntil, :now' . ($customerId === null ? '' : ', :customer') . '
              FROM state_machine_state s
              INNER JOIN state_machine m ON m.id = s.state_machine_id
              WHERE m.technical_name = :machine AND s.technical_name = :state',
@@ -349,6 +430,7 @@ final readonly class ReservationStore
                 'now' => self::stored($now),
                 'machine' => ReservationStates::MACHINE,
                 'state' => $holdUntil === null ? ReservationStates::CONFIRMED : ReservationStates::REQUESTED,
+                ...($customerId === null ? [] : ['customer' => Uuid::fromHexToBytes($customerId)]),
             ],
         );
     }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ShopBite\Reservation;
 
+use Shopware\Core\Checkout\Customer\CustomerDefinition;
 use Shopware\Core\Framework\Context;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityDefinition;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityProtection\EntityProtectionCollection;
@@ -58,6 +59,7 @@ final class ReservationDefinition extends EntityDefinition
         return new FieldCollection([
             new IdField('id', 'id')->addFlags(new PrimaryKey(), new Required()),
             new FkField('sales_channel_id', 'salesChannelId', SalesChannelDefinition::class)->addFlags(new Required()),
+            new FkField('customer_id', 'customerId', CustomerDefinition::class),
             new StateMachineStateField('state_id', 'stateId', ReservationStates::MACHINE)->addFlags(new Required()),
             new StringField('attempt_id', 'attemptId', 64)->addFlags(new Required()),
             new IntField('revision', 'revision')->addFlags(new Required()),

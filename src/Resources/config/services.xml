@@ -150,6 +150,11 @@
             <argument type="service" id="ShopBite\Reservation\Guest\GuestLimits"/>
             <tag name="controller.service_arguments"/>
         </service>
+        <service id="ShopBite\Reservation\Guest\SalesChannel\CustomerReservationRoute" public="true">
+            <argument type="service" id="ShopBite\Reservation\Guest\GuestDesk"/>
+            <argument type="service" id="ShopBite\Reservation\Guest\GuestLimits"/>
+            <tag name="controller.service_arguments"/>
+        </service>
         <service id="ShopBite\Reservation\Expiry\ExpireRequestsTask">
             <tag name="shopware.scheduled.task"/>
         </service>
