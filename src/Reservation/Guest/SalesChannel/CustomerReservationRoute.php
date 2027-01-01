@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace ShopBite\Reservation\Guest\SalesChannel;
 
 use ShopBite\Reservation\Guest\GuestDesk;
+use ShopBite\Reservation\Guest\GuestKey;
 use ShopBite\Reservation\Guest\GuestLimits;
+use ShopBite\Reservation\Push\GuestDevices;
+use ShopBite\Reservation\Push\PushDevice;
 use ShopBite\Reservation\RequestFields;
 use ShopBite\Reservation\ReservationRefused;
 use Shopware\Core\Checkout\Customer\CustomerEntity;
@@ -35,7 +38,7 @@ final readonly class CustomerReservationRoute
     private const int MAX_LIMIT = 50;
     private const int MAX_PAGE = 1000;
 
-    public function __construct(private GuestDesk $desk, private GuestLimits $limits)
+    public function __construct(private GuestDesk $desk, private GuestLimits $limits, private GuestDevices $devices)
     {
     }
 
@@ -67,6 +70,40 @@ final readonly class CustomerReservationRoute
     public function cancel(string $id, Request $request, SalesChannelContext $context, CustomerEntity $customer): JsonResponse
     {
         return $this->limits->answer($request->getClientIp(), fn (): array => $this->desk->cancelOfCustomer($context->getSalesChannelId(), $customer->getId(), self::known($id), $context->getContext()));
+    }
+
+    /** @psalm-suppress PossiblyUnusedMethod */
+    #[Route(path: '/{id}/push', name: 'push.status')]
+    public function pushStatus(string $id, Request $request, SalesChannelContext $context, CustomerEntity $customer): JsonResponse
+    {
+        return $this->limits->answer($request->getClientIp(), fn (): array => $this->devices->status(
+            $context->getSalesChannelId(),
+            GuestKey::customer($customer->getId(), self::known($id)),
+            PushDevice::endpoint(new RequestFields($request->request->all(), ['endpoint'])),
+        ));
+    }
+
+    /** @psalm-suppress PossiblyUnusedMethod */
+    #[Route(path: '/{id}/push/subscribe', name: 'push.subscribe')]
+    public function subscribe(string $id, Request $request, SalesChannelContext $context, CustomerEntity $customer): JsonResponse
+    {
+        return $this->limits->answer($request->getClientIp(), fn (): array => $this->devices->subscribe(
+            $context->getSalesChannelId(),
+            GuestKey::customer($customer->getId(), self::known($id)),
+            PushDevice::fromFields(new RequestFields($request->request->all(), PushDevice::FIELDS)),
+            $request->getClientIp(),
+        ));
+    }
+
+    /** @psalm-suppress PossiblyUnusedMethod */
+    #[Route(path: '/{id}/push/unsubscribe', name: 'push.unsubscribe')]
+    public function unsubscribe(string $id, Request $request, SalesChannelContext $context, CustomerEntity $customer): JsonResponse
+    {
+        return $this->limits->answer($request->getClientIp(), fn (): array => $this->devices->unsubscribe(
+            $context->getSalesChannelId(),
+            GuestKey::customer($customer->getId(), self::known($id)),
+            PushDevice::endpoint(new RequestFields($request->request->all(), ['endpoint'])),
+        ));
     }
 
     /**

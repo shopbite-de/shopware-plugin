@@ -107,7 +107,7 @@ class TimedPauseTest extends TestCase
 
         $settings = new RestaurantSettings($systemConfig, $this->clock);
         $this->settingsRoute = new SettingsRoute($settings, $connection, new BranchBinding($connection), $leadTimes);
-        $this->configRoute = new ShopBiteConfigRoute($systemConfig, $leadTimes, $settings, $this->guestDesk());
+        $this->configRoute = new ShopBiteConfigRoute($systemConfig, $leadTimes, $settings, $this->guestDesk(), $this->guestDevices());
     }
 
     public function testPauseClosesOnlyThisChannelAndEndsWithoutAWrite(): void

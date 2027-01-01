@@ -14,7 +14,7 @@ final class ReservationRemoval
 {
     public static function run(Connection $connection): void
     {
-        foreach (['table_assignment', 'table', 'room', 'settings'] as $table) {
+        foreach (['push_message', 'push_subscription', 'table_assignment', 'table', 'room', 'settings'] as $table) {
             $connection->executeStatement('DROP TABLE IF EXISTS shopbite_reservation_' . $table);
         }
         $connection->executeStatement('DROP TABLE IF EXISTS shopbite_reservation');

@@ -20,7 +20,7 @@ The ShopBite plugin extends Shopware 6 with specialized features tailored for th
     - Receipt print type processing for specialized fulfillment workflows.
     - Ordering window: a cart validator blocks Store API orders while ordering is paused for the sales channel (switched off with `isCheckoutEnabled`, or a timed pause is running, see [Backoffice roles and accounts](#backoffice-roles-and-accounts)), on holidays and when no opening interval of today ends after now plus the lead time of the cart's shipping method (orders for later today are allowed, intervals past midnight count). Time zone: the sales channel's business time zone (Shopware 6.7.13+), else Europe/Berlin. Cart error keys: `shopbite-ordering-paused`, `shopbite-ordering-holiday`, `shopbite-ordering-closed`. An order that only these errors refuse is answered by `/store-api/checkout/order` with HTTP 400, code `CHECKOUT__CART_INVALID` and the keys in `detail` and `meta.parameters.errors`, and is logged as a notice. When a cart error of Shopware or another plugin blocks the order too, the answer is Shopware's own: same code, HTTP 500, logged as critical.
 - **Orders for later days**: off by default; with it on, a guest orders up to 14 days ahead, also while the restaurant is closed, see [Orders for later days](#orders-for-later-days).
-- **Table reservations**: off by default; rooms, tables and a reservation book for the staff in the backoffice, see [Table reservations](#table-reservations).
+- **Table reservations**: off by default; rooms, tables and a reservation book for the staff in the backoffice, table requests by guests, and messages to their devices, see [Table reservations](#table-reservations).
 - **Delivery and pickup**: each shipping method carries its fulfillment (custom field) and lead time (its Shopware delivery time), see [Delivery and pickup](#delivery-and-pickup).
 - **Main variant**: `/store-api/product/{id}` names the main variant set for a product with variants in `extensions.shopbiteMainVariant` (`{"id": "<variant id>"}`, or `{"id": null}` when none is set or available), because Shopware answers with an arbitrary cheapest variant without saying so.
 - **Headless Optimized**: Designed from the ground up to work with the ShopBite Nuxt storefront and the Shopware Store API.
@@ -178,7 +178,7 @@ Only the plugin writes them on orders of the Store API; values from a request ar
 
 ## Table reservations
 
-The reservation book of a restaurant: rooms, tables and reservations that the staff enters, kept in the [ShopBite backoffice](https://github.com/shopbite-de/backoffice). It is off by default and switched on per sales channel with the setting `reservations`. With `book` guests see nothing of it; with `online` they can also ask for a table in the shop, see [Table requests by guests](#table-requests-by-guests). No mail is sent.
+The reservation book of a restaurant: rooms, tables and reservations that the staff enters, kept in the [ShopBite backoffice](https://github.com/shopbite-de/backoffice). It is off by default and switched on per sales channel with the setting `reservations`. With `book` guests see nothing of it; with `online` they can also ask for a table in the shop, see [Table requests by guests](#table-requests-by-guests). No mail is sent; guests can have [messages on their device](#messages-to-guests).
 
 The plugin decides, the client only shows: which table is free, which one fits best, what is within the opening hours and which step is possible.
 
@@ -215,7 +215,7 @@ Moments in a request are ISO 8601 **with an offset** (else 400); seconds are cut
 ```json
 {
   "reservations": "book",
-  "features": ["freeTimes", "walkIn", "restore", "resume", "requests"],
+  "features": ["freeTimes", "walkIn", "restore", "resume", "requests", "push"],
   "durations": [
     {"upToPeople": 2, "minutes": 90},
     {"upToPeople": 4, "minutes": 120},
@@ -228,14 +228,15 @@ Moments in a request are ISO 8601 **with an offset** (else 400); seconds are cut
   "lastArrivalMinutes": 60,
   "largestOnlineGroup": 9,
   "holdMinutes": 120,
+  "push": false,
   "deletion": {"lastRunAt": "2026-12-29T03:00:12+01:00", "overdue": false}
 }
 ```
 
 - `reservations`: `off` (default), `book` (the staff keeps the book) or `online` (guests can ask for a table, too). For the staff `online` is like `book`. More values may follow; treat an unknown one as `book`.
-- `features`: what this version can do beyond the first one (1.18.0): `freeTimes`, `walkIn`, the steps `restore` and `resume`, and `requests`: the value `online`, the five settings for it, `GET /requests` and the steps `confirm` and `decline`. Only while `reservations` is not `off`. More names may follow, ignore unknown ones.
+- `features`: what this version can do beyond the first one (1.18.0): `freeTimes`, `walkIn`, the steps `restore` and `resume`, and `requests`: the value `online`, the five settings for it, `GET /requests` and the steps `confirm` and `decline`; `push`: the setting of this name. Only while `reservations` is not `off`. More names may follow, ignore unknown ones.
 - `durations`: how long a visit takes by number of people, 1 to 10 steps with ascending `upToPeople`, the last one with `null` for everybody else; 15 to 720 minutes. A change counts for new entries, and for a reservation whose number of people is changed afterwards. The values above are the default.
-- With `book` this answer has, compared with version 1.19.0, only `requests` in `features` and the five settings for guests in addition. With `off` it is as before.
+- With `book` this answer has, compared with version 1.19.0, only `requests` and `push` in `features`, the five settings for guests and `push` in addition. With `off` it is as before.
 - `deleteAfterDays`: 1 to 365, default 30. See [Deletion](#deletion).
 - What guests can ask for online, only in the answer while `reservations` is not `off`:
 
@@ -247,9 +248,11 @@ Moments in a request are ISO 8601 **with an offset** (else 400); seconds are cut
 | `largestOnlineGroup` | 9 | 1, 500 | the largest group; the largest table is the limit as well |
 | `holdMinutes` | 120 | 15, 1440 | how long a request holds its table, counted in opening time only. It ends 30 minutes before the visit at the latest, see [When nobody answers](#when-nobody-answers) |
 
+- `push`: `true` or `false` (default), whether guests can have messages about their table on their device, see [Messages to guests](#messages-to-guests). Only in the answer while `reservations` is not `off`. Switched off, here or with `reservations: off`, every device is forgotten; switched on again, the guests have to subscribe again.
+
 - `deletion.lastRunAt`: when the deletion last ran for this sales channel, `null` when it never did. `deletion.overdue`: it has not run for two days, so Shopware's scheduled tasks do not work. Show a warning then.
 
-`PATCH /settings` takes any of `reservations`, `durations`, `deleteAfterDays` and the five for guests, and answers with the new settings. Switching off keeps tables and reservations; they are still deleted when their time has come. Going back from `online` to `book` keeps the requests: the staff can still answer them, and the guests can still see and cancel them. Only new ones are off.
+`PATCH /settings` takes any of `reservations`, `durations`, `deleteAfterDays`, `push` and the five for guests, and answers with the new settings. Switching off keeps tables and reservations; they are still deleted when their time has come. Going back from `online` to `book` keeps the requests: the staff can still answer them, and the guests can still see and cancel them. Only new ones are off.
 
 With `off` every other route below answers 409 `SHOPBITE__RESERVATIONS_OFF`.
 
@@ -519,6 +522,7 @@ What a reservation has it keeps: its own tables count as available to it when th
 | 409 | `SHOPBITE__RESERVATION_TABLE_IN_USE` | a table with reservations to come would be deleted; `meta.tables` (`id`, `name`, `upcoming`) |
 | 409 | `SHOPBITE__RESERVATION_TABLES_CHANGED` | the tables changed since the `revision`; `meta.present` |
 | 409 | `SHOPBITE__RESERVATION_NOT_AVAILABLE` | guests only: this cannot be asked for online; `meta` is an answer of [the options](#options) |
+| 409 | `SHOPBITE__RESERVATION_PUSH_OFF`, `SHOPBITE__RESERVATION_PUSH_KEY_CHANGED` | guests only: see [Messages to guests](#messages-to-guests) |
 | 429 | `SHOPBITE__RESERVATION_TOO_MANY_REQUESTS` | guests only: over the [limits](#limits) of one client; header `Retry-After` and `meta.retryAfter`, seconds |
 | 503 | `SHOPBITE__RESERVATION_BUSY` | other requests held the book for more than five seconds; nothing is stored, send the same request again |
 
@@ -696,14 +700,15 @@ Whose table it is:
 
 | What | Limit | Over it |
 | --- | --- | --- |
-| calls of the four routes and those of the account by one client | 60 a minute | 429 |
+| calls of the four routes, those of the account and those for messages by one client | 60 a minute | 429 |
 | requests by one client that could get a table | 3 in 10 minutes, 10 a day | 429 |
+| devices by one client that subscribe to messages | 10 in 10 minutes | 429 |
 | unanswered requests of a restaurant | 20 | 409, reason `tooManyRequests` |
 | tables held by unanswered requests at one time | half of the active ones, rounded up | 409, the time is `taken` |
 
 So requests in masses, from however many clients, leave half of the tables to the staff and to guests who call. Requests that are declined, expired or cancelled do not count. The telephone number is no limit: no answer to a guest depends on it, and the staff sees `sameNumber`.
 
-The first two are limits of Shopware's rate limiter, `shopbite_reservation_ask`, `shopbite_reservation_send` and `shopbite_reservation_send_daily`. A shop changes them in its own `config/packages/shopware.yaml` below `shopware.api.rate_limiter`.
+The first three are limits of Shopware's rate limiter, `shopbite_reservation_ask`, `shopbite_reservation_send`, `shopbite_reservation_send_daily` and `shopbite_reservation_push`. A shop changes them in its own `config/packages/shopware.yaml` below `shopware.api.rate_limiter`.
 
 A client is an IPv4 address or the first 64 bits of an IPv6 address. **When a storefront calls the Store API from its server, that is the address of the storefront for all guests**, unless the storefront sends the guest's address in `X-Forwarded-For` and Shopware trusts it (Symfony's `framework.trusted_proxies`; Shopware's template does not set it). Check this before you switch on `online`: otherwise all guests together have the limits of one. Several application servers need a shared `LOCK_DSN` and cache for these limits; the limits of the restaurant and the tables hold in any case.
 
@@ -719,6 +724,129 @@ A request holds its table for `holdMinutes` of opening time (holidays do not cou
 | at night | 18:15 | 17:45 |
 | at night | 17:45 | 17:45, the start |
 | at 17:00 | 19:00 | 18:30 |
+
+### Messages to guests
+
+A guest who wants it gets messages about one table on their device, also while the page is closed (Web Push): the restaurant has confirmed or declined it, or moved it to another day or time, and a reminder 24 hours and 2 hours before. Nothing else. It is off by default and switched on per restaurant with [`push`](#settings). The plugin sends the messages itself, through Shopware's queue, to the push service of the browser.
+
+It needs a message worker and the scheduled tasks that run all the time, like every shop. With the worker running a guest hears of an answer within seconds, and of a reminder at most five minutes after its moment (the interval of the task `shopbite.reservation.push_messages`). A step of the staff never waits for a push service and never fails because of one. The server needs https to the hosts below; without them everything else works as before.
+
+#### Is it there
+
+`GET /store-api/shopbite/config` has `"reservationPush": {"publicKey": "B..."}` exactly while messages are on, also with `reservations: book` for those who asked before. Without the field (off, or an older plugin) offer nothing and call none of these routes: an older plugin answers 404 with the code `0`.
+
+The backoffice shows the switch when `features` of [the settings](#settings) has `push`.
+
+#### Routes
+
+Store API, all `POST` with a JSON body, all answers with `Cache-Control: no-store, private`. What opens the table is the same as for its status and its cancellation: the code, or the login and the id.
+
+| With the code | In the account | |
+| --- | --- | --- |
+| `/store-api/shopbite/reservation/push` | `/store-api/shopbite/account/reservations/{id}/push` | does this device get messages |
+| `/store-api/shopbite/reservation/push/subscribe` | `.../{id}/push/subscribe` | it wants them |
+| `/store-api/shopbite/reservation/push/unsubscribe` | `.../{id}/push/unsubscribe` | it does not any more |
+
+| Field | For | |
+| --- | --- | --- |
+| `code` | all, not in the account | the code of the reservation |
+| `endpoint` | all | `subscription.endpoint` |
+| `p256dh`, `auth` | subscribe | `subscription.toJSON().keys`, base64url |
+| `language` | subscribe | `de` or `en`, the language of the page |
+| `publicKey` | subscribe | the key the browser has subscribed with: `publicKey` of the config |
+
+All three answer 200:
+
+```json
+{"subscribed": true, "reference": "FpI1QUiipj7fRwIWAHhnKdGSnQiVWdym", "reservation": {"state": "requested", "...": "..."}}
+```
+
+- `reservation` is the [status](#status-and-cancellation), in the account the entry of the list. Show it: the staff may have answered a moment ago, and then no message about that comes.
+- `reference` names the table in its messages. Keep it next to the code. It opens nothing, and no route takes it.
+- A device can subscribe while the guest can cancel the table (`canCancel`). To ask and to unsubscribe is possible in every state.
+- The same device again is the same, also with another language or other keys.
+
+| Answer | |
+| --- | --- |
+| 400 `SHOPBITE__RESERVATION_INVALID` | `meta.field`; `endpoint` also for a browser whose push service is not in the list below |
+| 403, 404, 429, 503 | as for the status and the cancellation |
+| 409 `SHOPBITE__RESERVATIONS_OFF`, `SHOPBITE__RESERVATION_PUSH_OFF` | there are no messages (any more). The plugin has forgotten every device |
+| 409 `SHOPBITE__RESERVATION_PUSH_KEY_CHANGED` | the restaurant has another key now, `meta.publicKey`: `unsubscribe()` in the browser, `subscribe()` with this one, send it again |
+| 409 `SHOPBITE__RESERVATION_STEP_NOT_POSSIBLE` | cancelled, declined, over or begun; `meta.reservation` |
+
+#### What the service worker gets
+
+The `push` event has this JSON, and no text: the service worker of the storefront writes it, because that is where the languages and the tone of the shop are.
+
+```json
+{"version": 1, "kind": "moved", "state": "confirmed", "date": "2027-01-09", "time": "19:30", "language": "de", "reference": "FpI1QUiipj7fRwIWAHhnKdGSnQiVWdym"}
+```
+
+| `kind` | |
+| --- | --- |
+| `confirmed`, `declined` | the answer of the restaurant |
+| `moved` | another day or time. `state` is `confirmed`, or `requested` when the answer is still to come |
+| `reminder24`, `reminder2` | the visit is at this time on the next day; in two hours |
+
+- `date` and `time` are those on the clock of the restaurant. Show them as they are, and convert no time zone. 00:30 has the date of the calendar, not `day` of the status, which is the evening before.
+- Show a notification for every message, also for an unknown `kind` or `version` (browsers end a subscription that stays silent): a general text that leads to the page.
+- There is no name, no number and no code in it. The message is encrypted for the browser, but a notification can be read on a locked screen and is kept by the browser, and the code is the key to the table. **To open the page** the service worker takes the page of the tables in `language`; the storefront knows from `reference` which one it is, because it has kept the code on its side.
+- Use `reference` as the `tag` of the notification, so the next message replaces the last. The push service does the same with what a switched-off phone has not got yet.
+
+For the storefront:
+
+- Ask for the permission only after a tap.
+- The browser has one subscription for all tables of the shop. Before you call `unsubscribe()` of the browser, make sure that no other table needs it; for one table our route is enough.
+- Compare `subscription.options.applicationServerKey` with `publicKey` and subscribe anew when they differ. Each restaurant (sales channel) has its own key.
+- `pushsubscriptionchange`, and a visit with an endpoint that is not subscribed any more: send the new one for each table.
+- Unsubscribe the tables of an account at its logout, if others use the device. The plugin cannot know of it.
+
+#### When a message is sent
+
+| What happens | Messages |
+| --- | --- |
+| the staff confirms, also late | `confirmed`, and the reminders that are to come: confirmed less than 24 hours ahead only the second one, less than 2 hours ahead none |
+| the staff declines | `declined` |
+| the staff changes day or time (`move`, `change`) | `moved`, and the reminders for the new time. Those for the old one are never sent |
+| another table, name, number or number of people, a cancellation | none |
+| cancelled, declined, expired, seated, no-show | no reminder |
+| the staff restores a cancelled one | the reminders that are to come; `confirmed` only if this device has never got it |
+| somebody subscribes after the answer | the reminders that are to come |
+
+- **24 hours** before is the same time of the clock on the day before, also when the clocks change in between; **2 hours** before are two real hours.
+- Each message is sent once. When the worker stands still, an answer is sent later as long as it is right and the visit has not begun; a reminder is dropped half an hour after its moment. When a worker dies between taking a message and sending it, that message is lost: rather none than two.
+- Right before it is sent the reservation is read again, and a message that is not true any more is dropped.
+- The push service is asked again only when it asks for it (429, or 503 with `Retry-After`), five times in all, and not past the time at which the message is right.
+- An administrator who changes the state with Shopware's own route instead of the book sends no message. A reminder still looks at the new state.
+
+#### Push services and limits
+
+Only these, over https on port 443, other endpoints are refused:
+
+| Browser | Host |
+| --- | --- |
+| Chrome, Edge on Android, Opera, Samsung Internet | `fcm.googleapis.com` |
+| Firefox | `updates.push.services.mozilla.com` |
+| Safari, on the iPhone only for a page on the home screen | `*.push.apple.com` |
+| Edge on Windows | `*.notify.windows.com` |
+
+An unbranded Chromium, like the one of Playwright, subscribes at a test host of Google (`jmt17.google.com`) and is refused; test with Chrome or Firefox.
+
+The plugin follows no redirect, connects to no internal address, waits 10 seconds at most and reads no answer but its status. The server has to reach these hosts directly: a proxy (`https_proxy`) with an internal address counts as an internal address and is refused. No address of a device is logged. When a message is not accepted the log has the host, the status and the sales channel.
+
+Five devices per reservation; a sixth one replaces the one that was heard of least recently. One client can add 10 devices in 10 minutes (`shopbite_reservation_push`), and every call counts for `shopbite_reservation_ask`, see [Limits](#limits).
+
+#### The key
+
+Each restaurant signs its messages with a key pair (VAPID, RFC 8292). The plugin derives it from `APP_SECRET` and the id of the sales channel, so there is nothing to set up, and the private key is stored nowhere: not in the database, so in no Admin API, export or backup.
+
+A new `APP_SECRET` makes a new key. Older subscriptions are useless then: nothing is sent to them, they count as not subscribed and are deleted with their first message. The codes of the reservations become invalid at the same moment, so guests without an account have lost the page of their table anyway.
+
+#### What is stored, and for how long
+
+For each device and reservation: the address at the push service, the two public keys of the subscription, the language, and which message was sent when. It is deleted when the guest switches it off, when the push service says that the device is gone, when the visit is over (of a cancelled table too, because the staff can restore it; of a declined one a quarter of an hour after the message), when the restaurant switches the messages or the reservations off, and with the reservation. When a customer deletes the account the table stays, and so do its messages.
+
+The **privacy policy** of a shop that switches it on has to say: that a guest can have messages on the device and ends them on the page of the table or in the browser; what is stored (above) and that it goes after the visit; that the messages go through the push service of the browser, Google, Mozilla, Apple or Microsoft, also outside the EU, which sees the address of the device, the time and that this shop sends, but not the content, which is encrypted; that the message itself has the day and the time of the table; and the legal basis, which is the consent the guest gives with the tap. This is no legal advice.
 
 ### Deletion
 

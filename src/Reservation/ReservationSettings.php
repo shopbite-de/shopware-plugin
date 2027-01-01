@@ -25,7 +25,7 @@ final readonly class ReservationSettings
     public const int MAX_MINUTES = 720;
 
     /** What this version of the plugin can do beyond its first book, for clients that meet older ones. */
-    private const array FEATURES = ['freeTimes', 'walkIn', 'restore', 'resume', 'requests'];
+    private const array FEATURES = ['freeTimes', 'walkIn', 'restore', 'resume', 'requests', 'push'];
 
     /** Hours without a deletion after which the client warns: the daily task missed a run. */
     private const int DELETION_OVERDUE_HOURS = 48;
@@ -65,6 +65,7 @@ final readonly class ReservationSettings
         private ?\DateTimeImmutable $lastDeletionAt = null,
         private ?\DateTimeImmutable $createdAt = null,
         private array $online = [],
+        private bool $push = false,
     ) {
     }
 
@@ -138,6 +139,7 @@ final readonly class ReservationSettings
             ReservationStore::moment($row['created_at']),
             // Not there yet while an update has brought the code and not run its migration.
             array_map(static fn (array $field): int => int()->coerce($row[$field[0]] ?? $field[1]), self::ONLINE_FIELDS),
+            (bool) ($row['guest_push'] ?? false),
         );
     }
 
@@ -149,6 +151,23 @@ final readonly class ReservationSettings
     public function isOn(): bool
     {
         return $this->mode !== self::OFF;
+    }
+
+    /**
+     * Whether guests can have messages about their table on their device. Also in `book`, for those who
+     * asked before.
+     */
+    public function sendsPush(): bool
+    {
+        return $this->isOn() && $this->push;
+    }
+
+    /**
+     * As it is set, whether the reservations are on or off.
+     */
+    public function isPushSet(): bool
+    {
+        return $this->push;
     }
 
     public function minutesFor(int $people): int
@@ -178,7 +197,7 @@ final readonly class ReservationSettings
      */
     public function with(array $body): self
     {
-        $fields = new RequestFields($body, ['reservations', 'durations', 'deleteAfterDays', ...array_keys(self::ONLINE_FIELDS)]);
+        $fields = new RequestFields($body, ['reservations', 'durations', 'deleteAfterDays', 'push', ...array_keys(self::ONLINE_FIELDS)]);
         if ($body === []) {
             throw $fields->invalid('*', 'has nothing to change.');
         }
@@ -200,6 +219,7 @@ final readonly class ReservationSettings
             $this->lastDeletionAt,
             $this->createdAt,
             $online,
+            \array_key_exists('push', $body) ? $fields->bool('push') : $this->push,
         );
     }
 
@@ -217,6 +237,7 @@ final readonly class ReservationSettings
             'durations' => $this->durations,
             'deleteAfterDays' => $this->deleteAfterDays,
             ...($this->isOn() ? array_combine(array_keys(self::ONLINE_FIELDS), array_values($this->onlineColumns())) : []),
+            ...($this->isOn() ? ['push' => $this->push] : []),
             'deletion' => [
                 'lastRunAt' => $this->lastDeletionAt?->setTimezone($timeZone)->format(\DATE_ATOM),
                 'overdue' => $since !== null && $now->getTimestamp() - $since->getTimestamp() > 3600 * self::DELETION_OVERDUE_HOURS,

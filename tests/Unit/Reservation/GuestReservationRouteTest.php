@@ -104,8 +104,9 @@ class GuestReservationRouteTest extends TestCase
             $hours->add($hour);
         }
         $this->desk = $this->guestDesk($this->connection, $hours, $limiter, $stateMachine, new MockClock('2027-01-02T12:00:00+01:00'));
-        $this->route = new GuestReservationRoute($this->desk, new GuestLimits($limiter));
-        $this->account = new CustomerReservationRoute($this->desk, new GuestLimits($limiter));
+        $devices = $this->guestDevices($this->desk, $this->connection, $limiter, new MockClock('2027-01-02T12:00:00+01:00'));
+        $this->route = new GuestReservationRoute($this->desk, new GuestLimits($limiter), $devices);
+        $this->account = new CustomerReservationRoute($this->desk, new GuestLimits($limiter), $devices);
     }
 
     public function testEveryRouteIsAPostSoThatNoCodeIsInAnAddress(): void

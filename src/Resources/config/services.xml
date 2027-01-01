@@ -35,6 +35,7 @@
             <argument key="$leadTimes" type="service" id="ShopBite\Fulfillment\ShippingMethodLeadTimes" />
             <argument key="$settings" type="service" id="ShopBite\Settings\RestaurantSettings" />
             <argument key="$guests" type="service" id="ShopBite\Reservation\Guest\GuestDesk" />
+            <argument key="$devices" type="service" id="ShopBite\Reservation\Push\GuestDevices" />
             <tag name="controller.service_arguments"/>
         </service>
 
@@ -130,6 +131,8 @@
             <argument type="service" id="ShopBite\Reservation\ReservationStore"/>
             <argument type="service" id="ShopBite\Reservation\RestaurantCalendar"/>
             <argument type="service" id="ShopBite\Reservation\BookWork"/>
+            <argument type="service" id="ShopBite\Reservation\Push\GuestMessages"/>
+            <argument type="service" id="ShopBite\Reservation\Push\PushStore"/>
         </service>
         <!-- Guests ask for a table online -->
         <service id="ShopBite\Reservation\Guest\GuestCode">
@@ -148,11 +151,13 @@
         <service id="ShopBite\Reservation\Guest\SalesChannel\GuestReservationRoute" public="true">
             <argument type="service" id="ShopBite\Reservation\Guest\GuestDesk"/>
             <argument type="service" id="ShopBite\Reservation\Guest\GuestLimits"/>
+            <argument type="service" id="ShopBite\Reservation\Push\GuestDevices"/>
             <tag name="controller.service_arguments"/>
         </service>
         <service id="ShopBite\Reservation\Guest\SalesChannel\CustomerReservationRoute" public="true">
             <argument type="service" id="ShopBite\Reservation\Guest\GuestDesk"/>
             <argument type="service" id="ShopBite\Reservation\Guest\GuestLimits"/>
+            <argument type="service" id="ShopBite\Reservation\Push\GuestDevices"/>
             <tag name="controller.service_arguments"/>
         </service>
         <service id="ShopBite\Reservation\Expiry\ExpireRequestsTask">
@@ -166,6 +171,61 @@
             <argument type="service" id="scheduled_task.repository"/>
             <argument type="service" id="logger"/>
             <argument type="service" id="ShopBite\Reservation\Expiry\RequestExpiry"/>
+            <tag name="messenger.message_handler"/>
+        </service>
+        <!-- Messages to guests about their table (Web Push) -->
+        <service id="ShopBite\Reservation\Push\PushKeys">
+            <argument>%kernel.secret%</argument>
+        </service>
+        <service id="ShopBite\Reservation\Push\PushStore">
+            <argument type="service" id="Doctrine\DBAL\Connection"/>
+        </service>
+        <service id="ShopBite\Reservation\Push\GuestMessages">
+            <argument type="service" id="ShopBite\Reservation\Push\PushStore"/>
+            <argument type="service" id="messenger.default_bus"/>
+            <argument type="service" id="logger"/>
+        </service>
+        <service id="ShopBite\Reservation\Push\GuestDevices">
+            <argument type="service" id="ShopBite\Reservation\ReservationStore"/>
+            <argument type="service" id="ShopBite\Reservation\RestaurantCalendar"/>
+            <argument type="service" id="ShopBite\Reservation\Guest\GuestDesk"/>
+            <argument type="service" id="ShopBite\Reservation\Guest\GuestLimits"/>
+            <argument type="service" id="ShopBite\Reservation\Push\PushStore"/>
+            <argument type="service" id="ShopBite\Reservation\Push\PushKeys"/>
+            <argument type="service" id="ShopBite\Reservation\Push\GuestMessages"/>
+        </service>
+        <!-- Not Shopware's client, which logs every address -->
+        <service id="shopbite.reservation.push_client" class="Symfony\Contracts\HttpClient\HttpClientInterface">
+            <factory class="ShopBite\Reservation\Push\PushService" method="client"/>
+        </service>
+        <service id="ShopBite\Reservation\Push\PushService">
+            <argument type="service" id="shopbite.reservation.push_client"/>
+        </service>
+        <service id="ShopBite\Reservation\Push\PushSender">
+            <argument type="service" id="ShopBite\Reservation\Push\PushStore"/>
+            <argument type="service" id="ShopBite\Reservation\ReservationStore"/>
+            <argument type="service" id="ShopBite\Reservation\RestaurantCalendar"/>
+            <argument type="service" id="ShopBite\Reservation\Push\PushKeys"/>
+            <argument type="service" id="ShopBite\Reservation\Push\PushService"/>
+            <argument type="service" id="ShopBite\Reservation\Push\GuestMessages"/>
+            <argument type="service" id="logger"/>
+        </service>
+        <service id="ShopBite\Reservation\Push\PushMessageHandler">
+            <argument type="service" id="ShopBite\Reservation\Push\PushSender"/>
+            <tag name="messenger.message_handler"/>
+        </service>
+        <service id="ShopBite\Reservation\Push\PushRounds">
+            <argument type="service" id="ShopBite\Reservation\Push\PushStore"/>
+            <argument type="service" id="ShopBite\Reservation\ReservationStore"/>
+            <argument type="service" id="ShopBite\Reservation\Push\GuestMessages"/>
+        </service>
+        <service id="ShopBite\Reservation\Push\PushRoundsTask">
+            <tag name="shopware.scheduled.task"/>
+        </service>
+        <service id="ShopBite\Reservation\Push\PushRoundsHandler">
+            <argument type="service" id="scheduled_task.repository"/>
+            <argument type="service" id="logger"/>
+            <argument type="service" id="ShopBite\Reservation\Push\PushRounds"/>
             <tag name="messenger.message_handler"/>
         </service>
         <service id="ShopBite\Reservation\Api\ReservationRoute" public="true">

@@ -813,6 +813,480 @@
           }
         ]
       }
+    },
+    "/shopbite/reservation/push": {
+      "post": {
+        "tags": [
+          "ShopBite"
+        ],
+        "summary": "Ask whether a device gets messages about a table",
+        "description": "Changes nothing. An endpoint that subscribed with an older key counts as not subscribed.",
+        "operationId": "shopbite.reservation.push.status",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "code",
+                  "endpoint"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "maxLength": 100
+                  },
+                  "endpoint": {
+                    "type": "string",
+                    "maxLength": 2048,
+                    "description": "PushSubscription.endpoint: an https address at the push service of Chrome, Edge, Firefox or Safari"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Whether the device is subscribed now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShopBiteReservationPush"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "SHOPBITE__RESERVATION_INVALID: meta.field names the field"
+          },
+          "404": {
+            "description": "SHOPBITE__RESERVATION_NOT_FOUND: also for a wrong code"
+          },
+          "409": {
+            "description": "SHOPBITE__RESERVATIONS_OFF, or SHOPBITE__RESERVATION_PUSH_OFF: the restaurant sends no messages"
+          },
+          "429": {
+            "description": "SHOPBITE__RESERVATION_TOO_MANY_REQUESTS: header Retry-After and meta.retryAfter, seconds"
+          }
+        },
+        "security": [
+          {
+            "StoreApiKey": []
+          }
+        ]
+      }
+    },
+    "/shopbite/reservation/push/subscribe": {
+      "post": {
+        "tags": [
+          "ShopBite"
+        ],
+        "summary": "Subscribe a device to messages about a table",
+        "description": "Confirmed, declined, moved, and a reminder 24 and 2 hours before the visit. At most 5 devices per reservation: a sixth one replaces the one that was heard of least recently. The same device again changes nothing.",
+        "operationId": "shopbite.reservation.push.subscribe",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "code",
+                  "endpoint",
+                  "p256dh",
+                  "auth",
+                  "language",
+                  "publicKey"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "maxLength": 100
+                  },
+                  "endpoint": {
+                    "type": "string",
+                    "maxLength": 2048,
+                    "description": "PushSubscription.endpoint: an https address at the push service of Chrome, Edge, Firefox or Safari"
+                  },
+                  "p256dh": {
+                    "type": "string",
+                    "description": "PushSubscription.getKey('p256dh') as base64url: 65 bytes"
+                  },
+                  "auth": {
+                    "type": "string",
+                    "description": "PushSubscription.getKey('auth') as base64url: 16 bytes"
+                  },
+                  "language": {
+                    "type": "string",
+                    "enum": [
+                      "de",
+                      "en"
+                    ],
+                    "description": "Language of the page. Comes back in every message."
+                  },
+                  "publicKey": {
+                    "type": "string",
+                    "description": "The key the browser has subscribed with: reservationPush.publicKey of the config"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Whether the device is subscribed now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShopBiteReservationPush"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "SHOPBITE__RESERVATION_INVALID: meta.field names the field"
+          },
+          "404": {
+            "description": "SHOPBITE__RESERVATION_NOT_FOUND: also for a wrong code"
+          },
+          "409": {
+            "description": "SHOPBITE__RESERVATIONS_OFF, or SHOPBITE__RESERVATION_PUSH_OFF: the restaurant sends no messages; SHOPBITE__RESERVATION_PUSH_KEY_CHANGED: subscribe in the browser again with meta.publicKey; SHOPBITE__RESERVATION_STEP_NOT_POSSIBLE with the reservation in meta.reservation: cancelled, declined, or the visit has begun"
+          },
+          "429": {
+            "description": "SHOPBITE__RESERVATION_TOO_MANY_REQUESTS: header Retry-After and meta.retryAfter, seconds"
+          },
+          "503": {
+            "description": "SHOPBITE__RESERVATION_BUSY: send the same request again"
+          }
+        },
+        "security": [
+          {
+            "StoreApiKey": []
+          }
+        ]
+      }
+    },
+    "/shopbite/reservation/push/unsubscribe": {
+      "post": {
+        "tags": [
+          "ShopBite"
+        ],
+        "summary": "End the messages about a table on a device",
+        "description": "In every state of the reservation, also for a device that is not subscribed.",
+        "operationId": "shopbite.reservation.push.unsubscribe",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "code",
+                  "endpoint"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "maxLength": 100
+                  },
+                  "endpoint": {
+                    "type": "string",
+                    "maxLength": 2048,
+                    "description": "PushSubscription.endpoint: an https address at the push service of Chrome, Edge, Firefox or Safari"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Whether the device is subscribed now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShopBiteReservationPush"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "SHOPBITE__RESERVATION_INVALID: meta.field names the field"
+          },
+          "404": {
+            "description": "SHOPBITE__RESERVATION_NOT_FOUND: also for a wrong code"
+          },
+          "409": {
+            "description": "SHOPBITE__RESERVATIONS_OFF, or SHOPBITE__RESERVATION_PUSH_OFF: the restaurant sends no messages"
+          },
+          "429": {
+            "description": "SHOPBITE__RESERVATION_TOO_MANY_REQUESTS: header Retry-After and meta.retryAfter, seconds"
+          },
+          "503": {
+            "description": "SHOPBITE__RESERVATION_BUSY: send the same request again"
+          }
+        },
+        "security": [
+          {
+            "StoreApiKey": []
+          }
+        ]
+      }
+    },
+    "/shopbite/account/reservations/{id}/push": {
+      "post": {
+        "tags": [
+          "ShopBite"
+        ],
+        "summary": "Ask whether a device gets messages about a table",
+        "description": "Changes nothing. An endpoint that subscribed with an older key counts as not subscribed.",
+        "operationId": "shopbite.account.reservations.push.status",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "endpoint"
+                ],
+                "properties": {
+                  "endpoint": {
+                    "type": "string",
+                    "maxLength": 2048,
+                    "description": "PushSubscription.endpoint: an https address at the push service of Chrome, Edge, Firefox or Safari"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Whether the device is subscribed now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShopBiteAccountReservationPush"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "SHOPBITE__RESERVATION_INVALID: meta.field names the field"
+          },
+          "403": {
+            "description": "FRAMEWORK__ROUTING_CUSTOMER_NOT_LOGGED_IN: nobody, or a customer without an account"
+          },
+          "404": {
+            "description": "SHOPBITE__RESERVATION_NOT_FOUND: also for the id of somebody else"
+          },
+          "409": {
+            "description": "SHOPBITE__RESERVATIONS_OFF, or SHOPBITE__RESERVATION_PUSH_OFF: the restaurant sends no messages"
+          },
+          "429": {
+            "description": "SHOPBITE__RESERVATION_TOO_MANY_REQUESTS: header Retry-After and meta.retryAfter, seconds"
+          }
+        },
+        "security": [
+          {
+            "StoreApiKey": []
+          }
+        ]
+      }
+    },
+    "/shopbite/account/reservations/{id}/push/subscribe": {
+      "post": {
+        "tags": [
+          "ShopBite"
+        ],
+        "summary": "Subscribe a device to messages about a table",
+        "description": "Confirmed, declined, moved, and a reminder 24 and 2 hours before the visit. At most 5 devices per reservation: a sixth one replaces the one that was heard of least recently. The same device again changes nothing.",
+        "operationId": "shopbite.account.reservations.push.subscribe",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "endpoint",
+                  "p256dh",
+                  "auth",
+                  "language",
+                  "publicKey"
+                ],
+                "properties": {
+                  "endpoint": {
+                    "type": "string",
+                    "maxLength": 2048,
+                    "description": "PushSubscription.endpoint: an https address at the push service of Chrome, Edge, Firefox or Safari"
+                  },
+                  "p256dh": {
+                    "type": "string",
+                    "description": "PushSubscription.getKey('p256dh') as base64url: 65 bytes"
+                  },
+                  "auth": {
+                    "type": "string",
+                    "description": "PushSubscription.getKey('auth') as base64url: 16 bytes"
+                  },
+                  "language": {
+                    "type": "string",
+                    "enum": [
+                      "de",
+                      "en"
+                    ],
+                    "description": "Language of the page. Comes back in every message."
+                  },
+                  "publicKey": {
+                    "type": "string",
+                    "description": "The key the browser has subscribed with: reservationPush.publicKey of the config"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Whether the device is subscribed now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShopBiteAccountReservationPush"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "SHOPBITE__RESERVATION_INVALID: meta.field names the field"
+          },
+          "403": {
+            "description": "FRAMEWORK__ROUTING_CUSTOMER_NOT_LOGGED_IN: nobody, or a customer without an account"
+          },
+          "404": {
+            "description": "SHOPBITE__RESERVATION_NOT_FOUND: also for the id of somebody else"
+          },
+          "409": {
+            "description": "SHOPBITE__RESERVATIONS_OFF, or SHOPBITE__RESERVATION_PUSH_OFF: the restaurant sends no messages; SHOPBITE__RESERVATION_PUSH_KEY_CHANGED: subscribe in the browser again with meta.publicKey; SHOPBITE__RESERVATION_STEP_NOT_POSSIBLE with the reservation in meta.reservation: cancelled, declined, or the visit has begun"
+          },
+          "429": {
+            "description": "SHOPBITE__RESERVATION_TOO_MANY_REQUESTS: header Retry-After and meta.retryAfter, seconds"
+          },
+          "503": {
+            "description": "SHOPBITE__RESERVATION_BUSY: send the same request again"
+          }
+        },
+        "security": [
+          {
+            "StoreApiKey": []
+          }
+        ]
+      }
+    },
+    "/shopbite/account/reservations/{id}/push/unsubscribe": {
+      "post": {
+        "tags": [
+          "ShopBite"
+        ],
+        "summary": "End the messages about a table on a device",
+        "description": "In every state of the reservation, also for a device that is not subscribed.",
+        "operationId": "shopbite.account.reservations.push.unsubscribe",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "endpoint"
+                ],
+                "properties": {
+                  "endpoint": {
+                    "type": "string",
+                    "maxLength": 2048,
+                    "description": "PushSubscription.endpoint: an https address at the push service of Chrome, Edge, Firefox or Safari"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Whether the device is subscribed now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShopBiteAccountReservationPush"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "SHOPBITE__RESERVATION_INVALID: meta.field names the field"
+          },
+          "403": {
+            "description": "FRAMEWORK__ROUTING_CUSTOMER_NOT_LOGGED_IN: nobody, or a customer without an account"
+          },
+          "404": {
+            "description": "SHOPBITE__RESERVATION_NOT_FOUND: also for the id of somebody else"
+          },
+          "409": {
+            "description": "SHOPBITE__RESERVATIONS_OFF, or SHOPBITE__RESERVATION_PUSH_OFF: the restaurant sends no messages"
+          },
+          "429": {
+            "description": "SHOPBITE__RESERVATION_TOO_MANY_REQUESTS: header Retry-After and meta.retryAfter, seconds"
+          },
+          "503": {
+            "description": "SHOPBITE__RESERVATION_BUSY: send the same request again"
+          }
+        },
+        "security": [
+          {
+            "StoreApiKey": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -908,6 +1382,20 @@
               "daysAhead": {
                 "type": "integer",
                 "description": "For how many days after today"
+              }
+            }
+          },
+          "reservationPush": {
+            "type": "object",
+            "description": "What a browser needs to subscribe to messages about a table. Only there while the restaurant sends them.",
+            "required": [
+              "publicKey"
+            ],
+            "properties": {
+              "publicKey": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{87}$",
+                "description": "VAPID key of the restaurant, base64url: applicationServerKey for PushManager.subscribe()"
               }
             }
           }
@@ -1486,6 +1974,48 @@
             "items": {
               "$ref": "#/components/schemas/ShopBiteAccountReservation"
             }
+          }
+        }
+      },
+      "ShopBiteReservationPush": {
+        "type": "object",
+        "required": [
+          "subscribed",
+          "reference",
+          "reservation"
+        ],
+        "properties": {
+          "subscribed": {
+            "type": "boolean"
+          },
+          "reference": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{32}$",
+            "description": "Name of the reservation in its messages. Opens nothing, no route takes it."
+          },
+          "reservation": {
+            "$ref": "#/components/schemas/ShopBiteReservationStatus"
+          }
+        }
+      },
+      "ShopBiteAccountReservationPush": {
+        "type": "object",
+        "required": [
+          "subscribed",
+          "reference",
+          "reservation"
+        ],
+        "properties": {
+          "subscribed": {
+            "type": "boolean"
+          },
+          "reference": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{32}$",
+            "description": "Name of the reservation in its messages. Opens nothing, no route takes it."
+          },
+          "reservation": {
+            "$ref": "#/components/schemas/ShopBiteAccountReservation"
           }
         }
       }

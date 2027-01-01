@@ -4,7 +4,7 @@
 shopware:
     api:
         rate_limiter:
-            # every call: options, request, status, cancel, and the three routes of the account
+            # every call: options, request, status, cancel, messages, and the routes of the account
             shopbite_reservation_ask:
                 enabled: true
                 policy: 'sliding_window'
@@ -21,3 +21,9 @@ shopware:
                 policy: 'sliding_window'
                 limit: 10
                 interval: '1 day'
+            # devices that subscribe to messages about a table
+            shopbite_reservation_push:
+                enabled: true
+                policy: 'sliding_window'
+                limit: 10
+                interval: '10 minutes'
