@@ -1139,7 +1139,7 @@ class ReservationRouteTest extends TestCase
 
     public function testTheSettingsNameWhatIsNewOnlyWhileTheBookIsOn(): void
     {
-        self::assertSame(['freeTimes', 'walkIn', 'restore', 'resume', 'requests', 'push'], self::json($this->call('settings'))['features'] ?? null);
+        self::assertSame(['freeTimes', 'walkIn', 'restore', 'resume', 'requests', 'push', 'pushCancelled'], self::json($this->call('settings'))['features'] ?? null);
         $this->mode = 'off';
         self::assertSame(['reservations', 'durations', 'deleteAfterDays', 'deletion'], array_keys(self::json($this->call('settings'))));
     }

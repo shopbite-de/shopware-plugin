@@ -61,7 +61,7 @@ class PushKeysTest extends TestCase
     }
 
     /**
-     * By the third table in PushPlan, and within the 32 characters of RFC 8030.
+     * By the table "waiting" in PushPlan, and within the 32 characters of RFC 8030.
      */
     public function testAReminderReplacesNoAnswer(): void
     {

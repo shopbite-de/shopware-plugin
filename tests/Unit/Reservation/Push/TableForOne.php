@@ -73,8 +73,14 @@ final class TableForOne implements MessageBusInterface
     public array $queue = [];
     /** @var list<array<string, string>> what the phone got, with the moment as `at` */
     public array $got = [];
-    /** @var list<array{state: string, startsAt: string}> the reservation when the phone got it, for who wants to know */
+    /** @var list<array{state: string, startsAt: string, cancelledBy: ?string}> the reservation when the phone got it, for who wants to know */
     public array $seen = [];
+    /** @var list<array<string, string>> what other devices of the guest got */
+    public array $gotByOthers = [];
+    /** @var array<string, Phone> */
+    private array $others = [];
+    /** @var list<int> how many messages the phone had when the guest cancelled */
+    public array $guestCancelledAfter = [];
     /** @var list<string> */
     public array $log = [];
     public bool $isWorkerRunning = true;
@@ -141,7 +147,9 @@ final class TableForOne implements MessageBusInterface
         $this->book = new ReservationBook($store, $calendar, $work, $messages, $this->store, $this->clock);
         $client = new MockHttpClient(function (string $method, string $url, array $options): MockResponse {
             $response = ($this->pushService)();
-            if ($response->getInfo('http_code') === 201) {
+            if ($response->getInfo('http_code') === 201 && isset($this->others[$url])) {
+                $this->gotByOthers[] = json_decode($this->others[$url]->read($options['body']), true);
+            } elseif ($response->getInfo('http_code') === 201) {
                 $message = json_decode($this->phone->read($options['body']), true);
                 $header = static fn (string $name): string => substr($options['normalized_headers'][$name][0], \strlen($name) + 2);
                 if ($this->isPhoneOff) {
@@ -168,6 +176,10 @@ final class TableForOne implements MessageBusInterface
      */
     public function subscribe(?Phone $phone = null, string $language = 'de'): array
     {
+        if ($phone !== null) {
+            $this->others[$phone->endpoint] = $phone;
+        }
+
         return $this->devices->subscribe(self::CHANNEL, $this->guest, ($phone ?? $this->phone)->device(new PushKeys('secret')->of(self::CHANNEL)->public, $language), null);
     }
 
@@ -184,9 +196,34 @@ final class TableForOne implements MessageBusInterface
         return $this->devices->status(self::CHANNEL, $this->guest, $this->phone->endpoint)['subscribed'] === true;
     }
 
-    public function cancelAsGuest(): void
+    /**
+     * @return bool whether it was open to them
+     */
+    public function cancelAsGuest(): bool
     {
-        $this->desk->cancel(self::CHANNEL, new GuestCode('secret')->of(self::ID), Context::createDefaultContext());
+        $before = $this->stored()['state'];
+
+        try {
+            $this->desk->cancel(self::CHANNEL, new GuestCode('secret')->of(self::ID), Context::createDefaultContext());
+        } catch (ReservationRefused) {
+            return false;
+        }
+
+        if ($before === $this->stored()['state']) {
+            return false;
+        }
+        $this->guestCancelledAfter[] = \count($this->got);
+
+        return true;
+    }
+
+    /**
+     * Shopware's own route for states, past the book.
+     */
+    public function administratorSets(string $state): void
+    {
+        $this->connection->executeStatement('UPDATE shopbite_reservation SET state_id = :state', ['state' => $state]);
+        $this->work();
     }
 
     /**
@@ -293,14 +330,14 @@ final class TableForOne implements MessageBusInterface
     }
 
     /**
-     * @return array{state: string, startsAt: string}
+     * @return array{state: string, startsAt: string, cancelledBy: ?string}
      */
     public function stored(): array
     {
-        $row = $this->connection->fetchAssociative('SELECT state_id, starts_at FROM shopbite_reservation');
+        $row = $this->connection->fetchAssociative('SELECT state_id, starts_at, cancelled_by FROM shopbite_reservation');
         \assert($row !== false);
 
-        return ['state' => $row['state_id'], 'startsAt' => new \DateTimeImmutable($row['starts_at'], new \DateTimeZone('UTC'))->setTimezone($this->zone)->format('Y-m-d H:i')];
+        return ['state' => $row['state_id'], 'startsAt' => new \DateTimeImmutable($row['starts_at'], new \DateTimeZone('UTC'))->setTimezone($this->zone)->format('Y-m-d H:i'), 'cancelledBy' => $row['cancelled_by']];
     }
 
     public function count(string $table): int

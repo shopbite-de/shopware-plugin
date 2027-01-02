@@ -12,7 +12,7 @@ use ShopBite\Reservation\RestaurantCalendar;
 use Symfony\Component\Clock\NativeClock;
 
 /**
- * Sends one planned message, by the second table in PushPlan. Runs in a worker. What it reads and
+ * Sends one planned message, by the table "due" in PushPlan. Runs in a worker. What it reads and
  * writes is done under the lock of the book, for a few milliseconds, so it never changes a row that a
  * step of the staff is just reading. The push service is asked outside of it.
  */
@@ -97,6 +97,9 @@ final readonly class PushSender
             $this->store->remove([$job->subscriptionId]);
 
             return null;
+        }
+        if ($job->plannedFor->getTimestamp() !== $job->startsAt->getTimestamp()) {
+            $this->store->noteStart($messageId, $job->startsAt);
         }
 
         return $job;

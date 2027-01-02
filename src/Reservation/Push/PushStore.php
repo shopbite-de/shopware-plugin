@@ -167,6 +167,46 @@ final readonly class PushStore
     }
 
     /**
+     * Takes back every answer that is not sent. The reminders stay.
+     */
+    public function unplanAnswers(string $subscriptionId): void
+    {
+        $this->connection->executeStatement(
+            'DELETE FROM shopbite_reservation_push_message WHERE subscription_id = :subscription AND kind NOT IN (:day, :hours) AND claimed_at IS NULL',
+            ['subscription' => Uuid::fromHexToBytes($subscriptionId), 'day' => PushKind::ReminderDay->value, 'hours' => PushKind::ReminderHours->value],
+        );
+    }
+
+    /**
+     * The newest message that was sent, or noted as known. Two in one millisecond: the later occasion.
+     */
+    public function lastHeard(string $subscriptionId): ?LastHeard
+    {
+        $rows = $this->connection->fetchAllAssociative(
+            'SELECT kind, starts_at FROM shopbite_reservation_push_message
+             WHERE subscription_id = :subscription AND claimed_at IS NOT NULL ORDER BY claimed_at DESC, occasion DESC',
+            ['subscription' => Uuid::fromHexToBytes($subscriptionId)],
+        );
+
+        return $rows === [] ? null : new LastHeard(
+            PushKind::from(string()->coerce($rows[0]['kind'])),
+            self::required($rows[0]['starts_at']),
+            \in_array(PushKind::Confirmed->value, array_column($rows, 'kind'), true),
+        );
+    }
+
+    /**
+     * The start a claimed message names, when it is not the one it was planned for.
+     */
+    public function noteStart(string $messageId, \DateTimeImmutable $startsAt): void
+    {
+        $this->connection->executeStatement(
+            'UPDATE shopbite_reservation_push_message SET starts_at = :startsAt WHERE id = :id',
+            ['id' => Uuid::fromHexToBytes($messageId), 'startsAt' => self::stored($startsAt)],
+        );
+    }
+
+    /**
      * Whose message it is, null when it is gone. Without the lock, to know which one to take.
      */
     public function salesChannelId(string $messageId): ?string

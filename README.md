@@ -215,7 +215,7 @@ Moments in a request are ISO 8601 **with an offset** (else 400); seconds are cut
 ```json
 {
   "reservations": "book",
-  "features": ["freeTimes", "walkIn", "restore", "resume", "requests", "push"],
+  "features": ["freeTimes", "walkIn", "restore", "resume", "requests", "push", "pushCancelled"],
   "durations": [
     {"upToPeople": 2, "minutes": 90},
     {"upToPeople": 4, "minutes": 120},
@@ -234,9 +234,9 @@ Moments in a request are ISO 8601 **with an offset** (else 400); seconds are cut
 ```
 
 - `reservations`: `off` (default), `book` (the staff keeps the book) or `online` (guests can ask for a table, too). For the staff `online` is like `book`. More values may follow; treat an unknown one as `book`.
-- `features`: what this version can do beyond the first one (1.18.0): `freeTimes`, `walkIn`, the steps `restore` and `resume`, and `requests`: the value `online`, the five settings for it, `GET /requests` and the steps `confirm` and `decline`; `push`: the setting of this name. Only while `reservations` is not `off`. More names may follow, ignore unknown ones.
+- `features`: what this version can do beyond the first one (1.18.0): `freeTimes`, `walkIn`, the steps `restore` and `resume`, and `requests`: the value `online`, the five settings for it, `GET /requests` and the steps `confirm` and `decline`; `push`: the setting of this name; `pushCancelled`: with it on, a guest also gets a message when the staff cancels their table (without this name, in 1.22.0, they get none and have to be called). Only while `reservations` is not `off`. More names may follow, ignore unknown ones.
 - `durations`: how long a visit takes by number of people, 1 to 10 steps with ascending `upToPeople`, the last one with `null` for everybody else; 15 to 720 minutes. A change counts for new entries, and for a reservation whose number of people is changed afterwards. The values above are the default.
-- With `book` this answer has, compared with version 1.19.0, only `requests` and `push` in `features`, the five settings for guests and `push` in addition. With `off` it is as before.
+- With `book` this answer has, compared with version 1.19.0, only `requests`, `push` and `pushCancelled` in `features`, the five settings for guests and `push` in addition. With `off` it is as before.
 - `deleteAfterDays`: 1 to 365, default 30. See [Deletion](#deletion).
 - What guests can ask for online, only in the answer while `reservations` is not `off`:
 
@@ -727,9 +727,9 @@ A request holds its table for `holdMinutes` of opening time (holidays do not cou
 
 ### Messages to guests
 
-A guest who wants it gets messages about one table on their device, also while the page is closed (Web Push): the restaurant has confirmed or declined it, or moved it to another day or time, and a reminder 24 hours and 2 hours before. Nothing else. It is off by default and switched on per restaurant with [`push`](#settings). The plugin sends the messages itself, through Shopware's queue, to the push service of the browser.
+A guest who wants it gets messages about one table on their device, also while the page is closed (Web Push): the restaurant has confirmed or declined it, moved it to another day or time, or cancelled it, and a reminder 24 hours and 2 hours before. Nothing else. It is off by default and switched on per restaurant with [`push`](#settings). The plugin sends the messages itself, through Shopware's queue, to the push service of the browser.
 
-It needs a message worker and the scheduled tasks that run all the time, like every shop. With the worker running a guest hears of an answer within seconds, and of a reminder at most five minutes after its moment (the interval of the task `shopbite.reservation.push_messages`). While no restaurant of the shop has the messages on, that task is inactive: Shopware registers it as active with an installation or an update, and its first run ends that with one query. The setting switches it on again, also when its row is missing. A step of the staff never waits for a push service and never fails because of one. The server needs https to the hosts below; without them everything else works as before.
+It needs a message worker and the scheduled tasks that run all the time, like every shop. With the worker running a guest hears of an answer within seconds, and of a reminder at most five minutes after its moment (the interval of the task `shopbite.reservation.push_messages`). While no restaurant of the shop has the messages on, that task is inactive: Shopware registers it as active with an installation or an update, and its first run ends that with a few short queries. The setting switches it on again, also when its row is missing. A step of the staff never waits for a push service and never fails because of one. The server needs https to the hosts below; without them everything else works as before.
 
 #### Is it there
 
@@ -784,8 +784,9 @@ The `push` event has this JSON, and no text: the service worker of the storefron
 
 | `kind` | |
 | --- | --- |
-| `confirmed`, `declined` | the answer of the restaurant |
+| `confirmed`, `declined` | the answer of the restaurant. `confirmed` can come again after `cancelled`: the table stands after all |
 | `moved` | another day or time. `state` is `confirmed`, or `requested` when the answer is still to come. Say that too: it can be the first the guest hears |
+| `cancelled` | the restaurant has cancelled the table: nobody expects the guest any more. `state` is `cancelled`, `date` and `time` are those of the visit that is off |
 | `reminder24`, `reminder2` | the visit is at this time on the next day; in two hours |
 
 - `date` and `time` are those on the clock of the restaurant. Show them as they are, and convert no time zone. 00:30 has the date of the calendar, not `day` of the status, which is the evening before.
@@ -810,13 +811,17 @@ For the storefront:
 | the staff confirms, also late | `confirmed`, and the reminders that are to come: confirmed less than 24 hours ahead only the second one, less than 2 hours ahead none |
 | the staff declines | `declined` |
 | the staff changes day or time (`move`, `change`) | `moved`, and the reminders for the new time. Those for the old one are never sent |
-| another table, name, number or number of people, a cancellation | none |
+| the staff cancels a confirmed table | `cancelled` |
+| the guest cancels, or an administrator with Shopware's own route | none |
+| another table, name, number or number of people | none |
 | cancelled, declined, expired, seated, no-show | no reminder |
-| the staff restores a cancelled one | the reminders that are to come; `confirmed` only if this device has never got it |
+| the staff restores a cancelled one | the reminders that are to come, and what this device does not know yet: `confirmed` when it has got `cancelled`, when the guest had cancelled, or when it has never got `confirmed`; `moved` when it knows only an older time; else nothing |
 | a device subscribes again, with another language or other keys | as before, also a reminder that is due at this moment |
 | somebody subscribes after the answer | the reminders that are to come |
 
 - **24 hours** before is the same time of the clock on the day before, also when the clocks change in between; **2 hours** before are two real hours.
+- **Cancelled and restored**: a `cancelled` that is not out yet is taken back with the restore, and the guest hears nothing of either. Once it is out `confirmed` follows, each time. Cancelled again before that `confirmed` is out, the guest knows already and gets nothing more.
+- A request that waits for its answer (`requested`, `expired`) cannot be cancelled by the staff, only declined: that is `declined`.
 - Each message is sent once. When the worker stands still, an answer is sent later as long as it is right and the visit has not begun; a reminder is dropped half an hour after its moment. When a worker dies between taking a message and sending it, that message is lost: rather none than two.
 - Right before it is sent the reservation is read again, and a message that is not true any more is dropped.
 - A message is tried again when the push service asks for it (429, or 503 with `Retry-After`), and when there was no connection to it at all (after 1, 5, 15 and 60 minutes): five attempts in all, and not past the time at which the message is right. After every other failure (500, 502, 503 without `Retry-After`, no answer) it is not: the push service may have taken it.
@@ -836,6 +841,8 @@ Only these, over https on port 443, other endpoints are refused:
 An unbranded Chromium, like the one of Playwright, subscribes at a test host of Google (`jmt17.google.com`) and is refused; test with Chrome or Firefox.
 
 The plugin follows no redirect, connects to no internal address, waits 10 seconds at most and reads no answer but its status. The server has to reach these hosts directly: a proxy (`https_proxy`) with an internal address counts as an internal address and is refused. No address of a device is logged. When a message is not accepted the log has the host, the status and the sales channel.
+
+The push service replaces an answer that waits for a phone that is off by the one that reaches it last. With two or more workers an older answer that is slow on its way can overtake a newer one, and the phone then gets only the older. `sentAt` tells the service worker which one is newer when it has both. One worker sends one after the other.
 
 Five devices per reservation; a sixth one replaces the one whose subscription is the oldest. To send the same subscription again does not make it newer, another language or other keys do. One client can add 10 devices in 10 minutes (`shopbite_reservation_push`), and every call counts for `shopbite_reservation_ask`, see [Limits](#limits).
 
