@@ -12,8 +12,9 @@ use ShopBite\Reservation\RestaurantCalendar;
 use Symfony\Component\Clock\NativeClock;
 
 /**
- * Sends one planned message, by the second table in PushPlan. Runs in a worker, outside every
- * transaction and lock.
+ * Sends one planned message, by the second table in PushPlan. Runs in a worker. What it reads and
+ * writes is done under the lock of the book, for a few milliseconds, so it never changes a row that a
+ * step of the staff is just reading. The push service is asked outside of it.
  */
 final readonly class PushSender
 {
@@ -35,39 +36,37 @@ final readonly class PushSender
 
     public function send(string $messageId): void
     {
-        $now = $this->clock->now();
-        // First of all: from here on no other worker sends it, and the reservation is read after it.
-        if (!$this->store->claim($messageId, $now)) {
+        $salesChannelId = $this->store->salesChannelId($messageId);
+        $timeZone = $salesChannelId === null ? null : $this->calendar->timeZone($salesChannelId);
+        if ($salesChannelId === null || $timeZone === null) {
             return;
         }
-        $job = $this->store->job($messageId, $now);
-        $timeZone = $job === null ? null : $this->calendar->timeZone($job->salesChannelId);
-        if ($job === null || $timeZone === null || !PushPlan::isStillRight($job->kind, $job->plannedFor, $job->validUntil, $job->state, $job->startsAt, $now)) {
-            $this->store->drop($messageId);
+        $key = $this->keys->of($salesChannelId);
 
+        try {
+            $job = $this->book->locked($salesChannelId, fn (): ?PushJob => $this->take($messageId, $key));
+        } catch (ReservationRefused) {
+            // Busy. It is still open, and the scheduled task comes back to it.
             return;
         }
-        $key = $this->keys->of($job->salesChannelId);
-        if ($job->keyFingerprint !== $key->fingerprint()) {
-            $this->forget($job);
-
+        if ($job === null) {
             return;
         }
 
         $validUntil = \in_array($job->kind, PushKind::REMINDERS, true) ? $job->validUntil : $job->startsAt;
-        $answer = $this->service->send($job, $key, $this->payload($job, $timeZone), $validUntil, $this->keys->reference($job->reservationId), $this->store->shopUrl($job->salesChannelId) ?? self::CONTACT);
+        $answer = $this->service->send($job, $key, $this->payload($job, $timeZone), $validUntil, $this->keys->topic($job->reservationId, $job->kind), $this->store->shopUrl($salesChannelId) ?? self::CONTACT);
         if ($answer->isAccepted()) {
             return;
         }
         if ($answer->isGone()) {
-            $this->forget($job);
+            $this->write($salesChannelId, fn () => $this->store->remove([$job->subscriptionId]));
 
             return;
         }
-        $wait = $job->attempts < PushPlan::MAX_ATTEMPTS ? $answer->waitSeconds($now) : null;
-        $again = $wait === null ? null : $this->clock->now()->modify('+' . $wait . ' seconds');
-        if ($wait !== null && $again !== null && $again < $validUntil) {
-            $this->store->open($messageId, $again);
+        $now = $this->clock->now();
+        $wait = $answer->waitSeconds($now, $job->attempts);
+        $again = $wait === null ? null : $now->modify('+' . $wait . ' seconds');
+        if ($wait !== null && $again !== null && $again < $validUntil && $this->write($salesChannelId, fn () => $this->store->open($messageId, $again))) {
             $this->messages->wake([$messageId], $wait);
 
             return;
@@ -75,8 +74,32 @@ final readonly class PushSender
         $this->logger->warning('A message to a guest about a table was not accepted by the push service.', [
             'service' => PushEndpoint::service($job->endpoint),
             'status' => $answer->status,
-            'salesChannelId' => $job->salesChannelId,
+            'salesChannelId' => $salesChannelId,
         ]);
+    }
+
+    /**
+     * The message, if it is to be sent now. From here on no other worker sends it.
+     */
+    private function take(string $messageId, PushKey $key): ?PushJob
+    {
+        $now = $this->clock->now();
+        if (!$this->store->claim($messageId, $now)) {
+            return null;
+        }
+        $job = $this->store->job($messageId, $now);
+        if ($job === null || !PushPlan::isStillRight($job->kind, $job->plannedFor, $job->validUntil, $job->state, $job->startsAt, $now)) {
+            $this->store->drop($messageId);
+
+            return null;
+        }
+        if ($job->keyFingerprint !== $key->fingerprint()) {
+            $this->store->remove([$job->subscriptionId]);
+
+            return null;
+        }
+
+        return $job;
     }
 
     /**
@@ -96,18 +119,24 @@ final readonly class PushSender
             'time' => $local->format('H:i'),
             'language' => $job->language,
             'reference' => $this->keys->reference($job->reservationId),
+            'sentAt' => (int) $this->clock->now()->format('Uv'),
         ], \JSON_THROW_ON_ERROR);
     }
 
     /**
-     * Under the lock of the book, see PushStore. While that is busy it stays until the next message.
+     * What the push service has said. Lost while the book is busy: the message stays claimed and is not
+     * sent a second time, a device that is gone is deleted with the next message or after the visit.
+     *
+     * @param \Closure(): void $write
      */
-    private function forget(PushJob $job): void
+    private function write(string $salesChannelId, \Closure $write): bool
     {
         try {
-            $this->book->locked($job->salesChannelId, fn () => $this->store->remove([$job->subscriptionId]));
+            $this->book->locked($salesChannelId, $write);
         } catch (ReservationRefused) {
-            // Nothing is sent a second time: the message is claimed.
+            return false;
         }
+
+        return true;
     }
 }

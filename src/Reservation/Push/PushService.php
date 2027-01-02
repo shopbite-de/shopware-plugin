@@ -77,6 +77,8 @@ final readonly class PushService
                     ->setKey('auth', Base64Url::encode($job->auth)),
             );
 
+        $response = null;
+
         try {
             $response = $this->client->request('POST', $job->endpoint, [
                 'headers' => $request->getHeaders(),
@@ -92,8 +94,9 @@ final readonly class PushService
 
             return $answer;
         } catch (ExceptionInterface) {
-            // Its text has the address of the device.
-            return new PushAnswer(0);
+            // Its text has the address of the device. Curl counts the bytes of the request: without one
+            // there was no connection (address, TCP, TLS). Who does not count may have sent it.
+            return new PushAnswer(0, null, $response !== null && $response->getInfo('request_size') !== 0);
         }
     }
 }

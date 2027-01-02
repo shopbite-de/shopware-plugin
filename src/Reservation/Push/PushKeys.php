@@ -42,12 +42,25 @@ final readonly class PushKeys
     }
 
     /**
-     * The name of a reservation for its devices: in the answer of the routes, in each message and, for
-     * the push service, as its topic. It opens nothing, and nobody can tell the reservation from it.
+     * The name of a reservation for its devices: in the answer of the routes and in each message. It
+     * opens nothing, and nobody can tell the reservation from it.
      */
     public function reference(string $reservationId): string
     {
-        return substr(Base64Url::encode(hash_hmac('sha256', 'shopbite_reservation_push_reference' . $reservationId, $this->secret(), true)), 0, 32);
+        return $this->name('reference', $reservationId);
+    }
+
+    /**
+     * For the push service: a message replaces one that waits with the same topic (table in PushPlan).
+     */
+    public function topic(string $reservationId, PushKind $kind): string
+    {
+        return $this->name(\in_array($kind, PushKind::REMINDERS, true) ? 'reminder' : 'answer', $reservationId);
+    }
+
+    private function name(string $use, string $reservationId): string
+    {
+        return substr(Base64Url::encode(hash_hmac('sha256', 'shopbite_reservation_push_' . $use . $reservationId, $this->secret(), true)), 0, 32);
     }
 
     private function number(string $salesChannelId): string

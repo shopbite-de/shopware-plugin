@@ -9,14 +9,18 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\Attributes\UsesNamespace;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\NullLogger;
 use ShopBite\Reservation\Guest\GuestCode;
 use ShopBite\Reservation\Guest\GuestLimits;
 use ShopBite\Reservation\Guest\SalesChannel\CustomerReservationRoute;
 use ShopBite\Reservation\Guest\SalesChannel\GuestReservationRoute;
 use ShopBite\Reservation\Push\GuestDevices;
 use ShopBite\Reservation\Push\PushKeys;
+use ShopBite\Reservation\Push\PushRoundsHandler;
+use ShopBite\Reservation\Push\PushRoundsTask;
 use ShopBite\Reservation\Step;
 use Shopware\Core\Checkout\Customer\CustomerEntity;
+use Shopware\Core\Framework\DataAbstractionLayer\EntityRepository;
 use Shopware\Core\Framework\RateLimiter\RateLimiter;
 use Shopware\Core\System\SalesChannel\SalesChannelContext;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -134,13 +138,44 @@ class GuestDevicesTest extends TestCase
         }
     }
 
-    public function testSwitchingItOnAddsTheTaskAndOffDeletesEveryDevice(): void
+    /**
+     * Shopware registers every task as active and leaves an inactive one alone.
+     */
+    public function testTheTaskRunsOnlyWhileARestaurantSendsMessages(): void
     {
-        $tasks = fn (): array => $this->table->connection->fetchFirstColumn('SELECT name FROM scheduled_task ORDER BY name');
+        $task = fn (): mixed => $this->table->connection->fetchOne("SELECT status FROM scheduled_task WHERE name = 'shopbite.reservation.push_messages'");
         $this->table->set(['push' => false]);
-        self::assertSame([], $tasks());
+        self::assertFalse($task(), 'Nothing is added while it is off.');
+
+        // After an installation or an update.
+        $this->table->connection->insert('scheduled_task', ['name' => 'shopbite.reservation.push_messages', 'status' => 'scheduled']);
+        new PushRoundsHandler($this->createStub(EntityRepository::class), new NullLogger(), $this->table->rounds)(new PushRoundsTask());
+        self::assertSame('inactive', $task());
+        $this->table->set(['daysAhead' => 30]);
+        self::assertSame('inactive', $task());
+
         $this->table->set(['push' => true]);
-        self::assertSame(['shopbite.reservation.push_messages'], $tasks());
+        self::assertSame('scheduled', $task());
+        $this->table->rounds->rest();
+        self::assertSame('scheduled', $task());
+        $this->table->set(['reservations' => 'off']);
+        self::assertSame('inactive', $task());
+        $this->table->set(['reservations' => 'book']);
+        self::assertSame('scheduled', $task());
+
+        // Another restaurant still sends.
+        $this->table->connection->insert('shopbite_reservation_settings', ['sales_channel_id' => 'B', 'mode' => 'book', 'guest_push' => 1]);
+        $this->table->set(['push' => false]);
+        self::assertSame('scheduled', $task());
+
+        // The row is missing.
+        $this->table->connection->executeStatement('DELETE FROM scheduled_task');
+        $this->table->set(['push' => true]);
+        self::assertSame('scheduled', $task());
+    }
+
+    public function testSwitchingItOffDeletesEveryDevice(): void
+    {
         foreach ([['push' => false], ['reservations' => 'off']] as $settings) {
             $this->table->set(['push' => true, 'reservations' => 'online']);
             $this->call('subscribe');

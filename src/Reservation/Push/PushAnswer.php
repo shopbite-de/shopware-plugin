@@ -11,11 +11,15 @@ final readonly class PushAnswer
 {
     private const int DEFAULT_WAIT_SECONDS = 60;
 
+    /** Without a connection: after the first, second, ... attempt. */
+    private const array WAITS = [60, 300, 900, 3600];
+
     /**
      * @param int     $status     0 = no answer
      * @param ?string $retryAfter the header
+     * @param bool    $isSent     false = there was no connection, so nobody can have got the message
      */
-    public function __construct(public int $status, private ?string $retryAfter = null)
+    public function __construct(public int $status, private ?string $retryAfter = null, private bool $isSent = true)
     {
     }
 
@@ -33,10 +37,18 @@ final readonly class PushAnswer
     }
 
     /**
-     * After how many seconds the service wants to be asked again, null when it does not.
+     * After how many seconds it is worth another attempt, null when it is not.
+     *
+     * @param int $attempts how many there were
      */
-    public function waitSeconds(\DateTimeImmutable $now): ?int
+    public function waitSeconds(\DateTimeImmutable $now, int $attempts): ?int
     {
+        if ($attempts >= PushPlan::MAX_ATTEMPTS) {
+            return null;
+        }
+        if (!$this->isSent) {
+            return self::WAITS[$attempts - 1] ?? null;
+        }
         if ($this->status !== 429 && ($this->status !== 503 || $this->retryAfter === null)) {
             return null;
         }

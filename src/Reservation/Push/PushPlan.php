@@ -16,11 +16,12 @@ use ShopBite\Reservation\ReservationStates;
  * | --------------------------------------------- | ------------------------------------------------------- |
  * | the staff confirms, also late                 | `confirmed` now, and both reminders                     |
  * | the staff declines                            | `declined` now                                          |
- * | another start of a confirmed one (move, change) | `moved` now; both reminders anew for the new start, the old ones are gone |
+ * | another start of a confirmed one (move, change) | `moved` now; both reminders for the new start, those for the old one are not right any more |
  * | another start of a requested one              | `moved` now, which says that it is still requested      |
  * | other tables, people, name, phone or note     | nothing                                                 |
- * | the staff restores a cancelled one            | both reminders anew; `confirmed` only for a device that has never heard it |
+ * | the staff restores a cancelled one            | both reminders, if they are not there; `confirmed` only for a device that has never heard it |
  * | a device subscribes to a confirmed one        | both reminders; no `confirmed`, the guest sees it on the page |
+ * | the same device again, with another language or other keys | what is planned stays, also a reminder that is due |
  * | a device subscribes to a requested or expired one | nothing yet                                         |
  * | cancelled by the guest or the staff, expired, seated, no-show, freed | nothing; what is planned is looked at when it is due |
  * | the setting is switched off, or the reservations | every subscription is deleted, with everything planned |
@@ -49,9 +50,30 @@ use ShopBite\Reservation\ReservationStates;
  * - An administrator changes the state with Shopware's own route: nothing is planned. What is planned
  *   already is held against the new state.
  * - The push service asks to wait (429, or 503 with Retry-After): the message is open again until
- *   then, if it is still right then, MAX_ATTEMPTS times in all. Every other failure is final.
+ *   then, if it is still right then, MAX_ATTEMPTS times in all.
+ * - There was no connection (no address, refused, no TLS): nothing was sent, so it is open again after
+ *   PushAnswer::WAITS, as often. Every other failure is final, also 500, 502, 503 without Retry-After
+ *   and an answer that does not come: the message may have been taken, and rather none than two.
  * - The push service does not know the device any more (404, 410): the subscription is deleted.
  * - The visit is over, or it was declined and the guest has been told: the subscription is deleted.
+ *
+ * What waits for a phone that is off. The push service keeps one message for each topic: a newer one
+ * replaces it, with its own time to live (RFC 8030). So a message may only replace what it makes
+ * superfluous. Answers (`confirmed`, `declined`, `moved`) share one topic, reminders another:
+ *
+ * | waits       | comes       | what becomes of the first                                          |
+ * | ----------- | ----------- | ------------------------------------------------------------------ |
+ * | `confirmed` | `moved`     | replaced: `moved` has the new time and the state confirmed          |
+ * | `moved`     | `confirmed` | replaced: `confirmed` has the new time                              |
+ * | `moved`     | `moved`     | replaced: only the last time counts                                 |
+ * | `moved`     | `declined`  | replaced: nobody is expected any more                               |
+ * | `confirmed`, `moved` | a reminder | stays: it lives until the visit, the reminder half an hour  |
+ * | a reminder  | a reminder  | replaced: the older one is for an old start, or over                |
+ * | a reminder  | an answer   | stays, for half an hour at most, and may name the old time. The service worker tells by `sentAt` which one is newer |
+ * | any         | a cancellation | stays: no message says so                                        |
+ *
+ * Answers live until the visit begins. When the newer one is over first, because the visit was moved
+ * to an earlier time, the visit has begun and the older one would have been wrong.
  *
  * "24 hours before" is the same time of the clock on the day before: a guest thinks "tomorrow at
  * seven". Over a clock change these are 23 or 25 hours. "2 hours before" are two real hours.

@@ -53,7 +53,7 @@ final readonly class GuestMessages
         $due = [];
         foreach ($this->store->subscriptionIds($reservation->id) as $subscriptionId) {
             if ($isMoved) {
-                $this->store->unplan($subscriptionId, [PushKind::Moved]);
+                $this->store->unplanMoved($subscriptionId);
             }
             $due[] = match (true) {
                 $isMoved => $this->store->plan($subscriptionId, PushKind::Moved, $reservation->revision + 1, $startsAt, $now, $now),
@@ -100,9 +100,12 @@ final readonly class GuestMessages
         }
     }
 
+    /**
+     * Those that are there stay: one that is due waits for the scheduled task, and one for another start
+     * is not right any more when it is due.
+     */
     private function remind(string $subscriptionId, \DateTimeImmutable $startsAt, \DateTimeZone $timeZone, \DateTimeImmutable $now): void
     {
-        $this->store->unplan($subscriptionId, PushKind::REMINDERS);
         foreach (PushPlan::reminders($startsAt, $timeZone, $now) as [$kind, $dueAt]) {
             $this->store->plan($subscriptionId, $kind, $startsAt->getTimestamp(), $startsAt, $dueAt, $now);
         }

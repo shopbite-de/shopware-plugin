@@ -89,6 +89,9 @@ final readonly class ReservationBook
         }
         if ($sendsPush) {
             $this->store->schedule(PushRoundsTask::class, $now);
+            $this->devices->resumeTask($now);
+        } elseif (\array_key_exists('push', $body) || \array_key_exists('reservations', $body)) {
+            $this->devices->restTask($now);
         }
 
         return $this->settings($salesChannelId, $timeZone);

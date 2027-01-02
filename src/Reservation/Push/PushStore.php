@@ -14,16 +14,16 @@ use ShopBite\Reservation\ReservationSettings;
 use ShopBite\Reservation\ReservationStates;
 use ShopBite\Reservation\ReservationStore;
 use Shopware\Core\Defaults;
+use Shopware\Core\Framework\MessageQueue\ScheduledTask\ScheduledTaskDefinition;
 use Shopware\Core\Framework\Uuid\Uuid;
 
 /**
  * The devices of the guests and what is planned for them, in plain SQL and no entity: no API of
  * Shopware shows or writes them.
  *
- * Everything that adds or deletes a subscription runs under the lock of the book
- * (ReservationStore::locked()), as the steps that plan messages for them do. Claiming, opening again
- * and deleting one message needs no lock: each is one statement for one row by its id, so it never
- * holds a row while it waits for another one, and no step of the staff loses a deadlock to it.
+ * Every write runs under the lock of the book (ReservationStore::locked()), as the steps that plan
+ * messages do. Without it a step fails when a worker takes a message it has just read: a deadlock, or
+ * error 1020 of MariaDB (innodb_snapshot_isolation).
  *
  * A message is open while `claimed_at` is empty. A claimed one stays as the note that it was sent,
  * until its subscription is deleted; one that is not right any more is deleted.
@@ -156,18 +156,28 @@ final readonly class PushStore
     }
 
     /**
-     * Takes back what is planned and not sent.
-     *
-     * @param list<PushKind> $kinds
+     * Takes back `moved` that is not sent: there is a newer one.
      */
-    public function unplan(string $subscriptionId, array $kinds): void
+    public function unplanMoved(string $subscriptionId): void
     {
-        foreach ($kinds as $kind) {
-            $this->connection->executeStatement(
-                'DELETE FROM shopbite_reservation_push_message WHERE subscription_id = :subscription AND kind = :kind AND claimed_at IS NULL',
-                ['subscription' => Uuid::fromHexToBytes($subscriptionId), 'kind' => $kind->value],
-            );
-        }
+        $this->connection->executeStatement(
+            'DELETE FROM shopbite_reservation_push_message WHERE subscription_id = :subscription AND kind = :kind AND claimed_at IS NULL',
+            ['subscription' => Uuid::fromHexToBytes($subscriptionId), 'kind' => PushKind::Moved->value],
+        );
+    }
+
+    /**
+     * Whose message it is, null when it is gone. Without the lock, to know which one to take.
+     */
+    public function salesChannelId(string $messageId): ?string
+    {
+        return nullable(string())->coerce($this->connection->fetchOne(
+            'SELECT LOWER(HEX(r.sales_channel_id)) FROM shopbite_reservation_push_message m
+             INNER JOIN shopbite_reservation_push_subscription p ON p.id = m.subscription_id
+             INNER JOIN shopbite_reservation r ON r.id = p.reservation_id
+             WHERE m.id = :id',
+            ['id' => Uuid::fromHexToBytes($messageId)],
+        ) ?: null);
     }
 
     /**
@@ -198,20 +208,19 @@ final readonly class PushStore
     }
 
     /**
-     * Null when it is gone, or the restaurant sends no messages any more.
+     * Null when it is gone. A restaurant that has switched the messages off has none (removeAll()).
      */
     public function job(string $messageId, \DateTimeImmutable $now): ?PushJob
     {
         $row = $this->connection->fetchAssociative(
             'SELECT m.kind, m.starts_at AS planned_for, m.valid_until, m.attempts, LOWER(HEX(p.id)) AS subscription_id, p.endpoint, p.p256dh, p.auth, p.language, p.key_fingerprint,
-                LOWER(HEX(r.id)) AS reservation_id, LOWER(HEX(r.sales_channel_id)) AS sales_channel_id, r.starts_at, r.hold_until, s.technical_name AS state
+                LOWER(HEX(r.id)) AS reservation_id, r.starts_at, r.hold_until, s.technical_name AS state
              FROM shopbite_reservation_push_message m
              INNER JOIN shopbite_reservation_push_subscription p ON p.id = m.subscription_id
              INNER JOIN shopbite_reservation r ON r.id = p.reservation_id
              INNER JOIN state_machine_state s ON s.id = r.state_id
-             INNER JOIN shopbite_reservation_settings settings ON settings.sales_channel_id = r.sales_channel_id
-             WHERE m.id = :id AND settings.guest_push = 1 AND settings.mode <> :off',
-            ['id' => Uuid::fromHexToBytes($messageId), 'off' => ReservationSettings::OFF],
+             WHERE m.id = :id',
+            ['id' => Uuid::fromHexToBytes($messageId)],
         );
         if ($row === false) {
             return null;
@@ -229,7 +238,6 @@ final readonly class PushStore
             string()->coerce($row['auth']),
             string()->coerce($row['language']),
             string()->coerce($row['key_fingerprint']),
-            string()->coerce($row['sales_channel_id']),
             string()->coerce($row['reservation_id']),
             // As everywhere: the end of the hold time counts, not whether the task has written it down.
             $state === ReservationStates::REQUESTED && ReservationStore::moment($row['hold_until']) <= $now ? ReservationStates::EXPIRED : $state,
@@ -249,6 +257,35 @@ final readonly class PushStore
         );
 
         return $ids;
+    }
+
+    /**
+     * The scheduled task runs only while a restaurant sends messages. Shopware registers it as active,
+     * so its first run ends here; it leaves an inactive one alone.
+     *
+     * Somebody may switch the messages on at this moment, and then calls resumeTask(). Either that
+     * comes after the task is inactive, or the setting is seen here the second time.
+     */
+    public function restTask(\DateTimeImmutable $now): void
+    {
+        if ($this->salesChannelIds() !== []) {
+            return;
+        }
+        $this->connection->executeStatement(
+            'UPDATE scheduled_task SET status = :inactive WHERE name = :name AND status = :scheduled',
+            ['name' => PushRoundsTask::getTaskName(), 'inactive' => ScheduledTaskDefinition::STATUS_INACTIVE, 'scheduled' => ScheduledTaskDefinition::STATUS_SCHEDULED],
+        );
+        if ($this->salesChannelIds() !== []) {
+            $this->resumeTask($now);
+        }
+    }
+
+    public function resumeTask(\DateTimeImmutable $now): void
+    {
+        $this->connection->executeStatement(
+            'UPDATE scheduled_task SET status = :scheduled, next_execution_time = :now WHERE name = :name AND status = :inactive',
+            ['name' => PushRoundsTask::getTaskName(), 'inactive' => ScheduledTaskDefinition::STATUS_INACTIVE, 'scheduled' => ScheduledTaskDefinition::STATUS_SCHEDULED, 'now' => self::stored($now)],
+        );
     }
 
     /**
