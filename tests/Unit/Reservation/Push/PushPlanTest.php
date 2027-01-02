@@ -50,6 +50,7 @@ class PushPlanTest extends TestCase
         yield 'confirmed' => [PushKind::Confirmed, ['confirmed'], true];
         yield 'declined' => [PushKind::Declined, ['declined'], true];
         yield 'moved' => [PushKind::Moved, ['requested', 'confirmed'], false];
+        yield 'cancelled' => [PushKind::Cancelled, ['cancelled'], true];
         yield '24 hours' => [PushKind::ReminderDay, ['confirmed'], false];
         yield '2 hours' => [PushKind::ReminderHours, ['confirmed'], false];
     }

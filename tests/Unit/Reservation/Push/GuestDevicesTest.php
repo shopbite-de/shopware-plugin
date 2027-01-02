@@ -156,8 +156,12 @@ class GuestDevicesTest extends TestCase
 
         $this->table->set(['push' => true]);
         self::assertSame('scheduled', $task());
+        // After each run. Its next one stays where Shopware has put it, else it would run without a pause.
+        $this->table->connection->executeStatement("UPDATE scheduled_task SET next_execution_time = '2027-01-05 11:05:00.000'");
+        $this->table->clock->sleep(60);
         $this->table->rounds->rest();
         self::assertSame('scheduled', $task());
+        self::assertSame('2027-01-05 11:05:00.000', $this->table->connection->fetchOne('SELECT next_execution_time FROM scheduled_task'));
         $this->table->set(['reservations' => 'off']);
         self::assertSame('inactive', $task());
         $this->table->set(['reservations' => 'book']);

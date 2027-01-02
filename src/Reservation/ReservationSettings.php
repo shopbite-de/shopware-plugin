@@ -26,7 +26,7 @@ final readonly class ReservationSettings
     public const int MAX_MINUTES = 720;
 
     /** What this version of the plugin can do beyond its first book, for clients that meet older ones. */
-    private const array FEATURES = ['freeTimes', 'walkIn', 'restore', 'resume', 'requests', 'push'];
+    private const array FEATURES = ['freeTimes', 'walkIn', 'restore', 'resume', 'requests', 'push', 'pushCancelled'];
 
     /** Hours without a deletion after which the client warns: the daily task missed a run. */
     private const int DELETION_OVERDUE_HOURS = 48;

@@ -13,6 +13,8 @@ enum PushKind: string
     case Declined = 'declined';
     /** Another day or time, by the staff. */
     case Moved = 'moved';
+    /** By the staff. */
+    case Cancelled = 'cancelled';
     /** The day before, at the time of the visit. */
     case ReminderDay = 'reminder24';
     /** Two hours before. */

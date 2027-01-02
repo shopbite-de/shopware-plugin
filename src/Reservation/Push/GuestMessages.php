@@ -12,14 +12,14 @@ use Symfony\Component\Messenger\MessageBusInterface;
 use Symfony\Component\Messenger\Stamp\DelayStamp;
 
 /**
- * Plans the messages to the devices of a guest, by the first table in PushPlan. Planning is a few
+ * Plans the messages to the devices of a guest, by the table "planned" in PushPlan. Planning is a few
  * rows in the transaction of the step, so a step that is rolled back tells nobody. After the commit
  * wake() tells the queue; when that fails, the scheduled task finds the rows (PushRounds). The staff
  * never waits for a push service.
  */
 final readonly class GuestMessages
 {
-    /** Confirmed and declined are said once, whatever happens in between. */
+    /** The answer to a request is given once. Only a restore can say `confirmed` again. */
     private const int ONCE = 0;
 
     /** Longer ones are up to the scheduled task: not every queue can wait. */
@@ -39,9 +39,12 @@ final readonly class GuestMessages
      */
     public function afterStep(Reservation $reservation, Step $step, \DateTimeImmutable $startsAt, \DateTimeZone $timeZone, \DateTimeImmutable $now): array
     {
+        if ($step === Step::Cancel || $step === Step::Restore) {
+            return $this->afterCancelOrRestore($reservation, $step, $timeZone, $now);
+        }
         $isMoved = $startsAt->getTimestamp() !== $reservation->startsAt->getTimestamp();
         $state = match ($step) {
-            Step::Confirm, Step::Restore => ReservationStates::CONFIRMED,
+            Step::Confirm => ReservationStates::CONFIRMED,
             Step::Decline => ReservationStates::DECLINED,
             Step::Move, Step::Change => $isMoved ? $reservation->state : null,
             default => null,
@@ -61,6 +64,38 @@ final readonly class GuestMessages
                 default => $this->store->plan($subscriptionId, PushKind::Declined, self::ONCE, $startsAt, $now, $now),
             };
             if ($state === ReservationStates::CONFIRMED) {
+                $this->remind($subscriptionId, $startsAt, $timeZone, $now);
+            }
+        }
+
+        return array_values(array_filter($due, static fn (?string $id): bool => $id !== null));
+    }
+
+    /**
+     * By the table "known" in PushPlan.
+     *
+     * @return list<string>
+     */
+    private function afterCancelOrRestore(Reservation $reservation, Step $step, \DateTimeZone $timeZone, \DateTimeImmutable $now): array
+    {
+        $startsAt = $reservation->startsAt;
+        $due = [];
+        foreach ($this->store->subscriptionIds($reservation->id) as $subscriptionId) {
+            $this->store->unplanAnswers($subscriptionId);
+            if ($step === Step::Restore && $reservation->cancelledBy === Reservation::BY_GUEST) {
+                $this->store->plan($subscriptionId, PushKind::Cancelled, $reservation->revision, $startsAt, $now, $now, true);
+            }
+            $known = $this->store->lastHeard($subscriptionId);
+            $kind = match (true) {
+                $step === Step::Cancel => $known?->kind === PushKind::Cancelled ? null : PushKind::Cancelled,
+                $known === null, $known->kind === PushKind::Cancelled, !$known->isConfirmed => PushKind::Confirmed,
+                $known->startsAt->getTimestamp() !== $startsAt->getTimestamp() => PushKind::Moved,
+                default => null,
+            };
+            if ($kind !== null) {
+                $due[] = $this->store->plan($subscriptionId, $kind, $reservation->revision + 1, $startsAt, $now, $now);
+            }
+            if ($step === Step::Restore) {
                 $this->remind($subscriptionId, $startsAt, $timeZone, $now);
             }
         }
