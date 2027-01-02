@@ -116,7 +116,8 @@ class PushServiceTest extends TestCase
         $this->send($client, $this->now->modify('+1 hour'), '{"kind":"confirmed","time":"19:00"}');
 
         self::assertSame($lengths[0], $lengths[1]);
-        self::assertLessThanOrEqual(4096, $lengths[0]);
+        // What they take: PushWalkTest::testEveryMessageHasTheSameLengthAndFitsEveryPushService().
+        self::assertSame(1126, $lengths[0]);
     }
 
     /**

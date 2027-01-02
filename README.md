@@ -800,6 +800,7 @@ For the storefront:
 
 - Ask for the permission only after a tap.
 - The browser has one subscription for all tables of the shop. Before you call `unsubscribe()` of the browser, make sure that no other table needs it; for one table our route is enough.
+- When you end a subscription in the browser, unsubscribe its tables with our route too. Most push services say that the old address is gone, and the plugin then deletes it with the next message. Mozilla does not for Firefox on Android: the old address stays until the visit is over, as one of the five devices, and messages to it reach nobody.
 - Compare `subscription.options.applicationServerKey` with `publicKey` and subscribe anew when they differ. Each restaurant (sales channel) has its own key.
 - `pushsubscriptionchange`, and a visit with an endpoint that is not subscribed any more: send the new one for each table.
 - Unsubscribe the tables of an account at its logout, if others use the device. The plugin cannot know of it.
@@ -840,7 +841,9 @@ Only these, over https on port 443, other endpoints are refused:
 
 An unbranded Chromium, like the one of Playwright, subscribes at a test host of Google (`jmt17.google.com`) and is refused; test with Chrome or Firefox.
 
-The plugin follows no redirect, connects to no internal address, waits 10 seconds at most and reads no answer but its status. The server has to reach these hosts directly: a proxy (`https_proxy`) with an internal address counts as an internal address and is refused. No address of a device is logged. When a message is not accepted the log has the host, the status and the sales channel.
+The plugin follows no redirect, connects to no internal address, waits 10 seconds at most and reads no answer but its status. The server has to reach these hosts directly: a proxy (`https_proxy`) with an internal address counts as an internal address and is refused. No address of a device is logged. When a message is not accepted the log has the host, the status and the sales channel: as an error when the push service refuses it for good (400, 401, 403, 413), because then no message reaches this device until somebody looks into it, else as a warning.
+
+Every message has the same length, 1126 bytes, so nobody on the way can tell one kind from another. The push services take more: 4096 bytes (Google, Apple) and 5000 (Microsoft). Mozilla takes less for Firefox on Android, which it reaches through Google: [2744 bytes](https://mozilla-services.github.io/autopush-rs/http.html), and answers 413 above its limit.
 
 The push service replaces an answer that waits for a phone that is off by the one that reaches it last. With two or more workers an older answer that is slow on its way can overtake a newer one, and the phone then gets only the older. `sentAt` tells the service worker which one is newer when it has both. One worker sends one after the other.
 

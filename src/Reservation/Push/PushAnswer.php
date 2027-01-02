@@ -37,6 +37,15 @@ final readonly class PushAnswer
     }
 
     /**
+     * It does not take what this shop sends: the request, the signature or the length. The next message
+     * to this device would fare the same.
+     */
+    public function isRefused(): bool
+    {
+        return \in_array($this->status, [400, 401, 403, 413], true);
+    }
+
+    /**
      * After how many seconds it is worth another attempt, null when it is not.
      *
      * @param int $attempts how many there were

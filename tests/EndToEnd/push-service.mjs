@@ -22,6 +22,7 @@
 //
 // What it answers is in the path of the endpoint: /.../<status>[-<Retry-After>][-once]/<anything>, e.g.
 // /push/410/x, /push/429-3-once/x; /push/slow/x never answers, /push/long/x never stops. Else 201.
+// A body of more than 2744 bytes is a 413 everywhere: more Mozilla does not promise to take for Firefox on Android.
 // On port 8080, without https: GET / lists what has arrived, DELETE / forgets it. GET
 // /waiting?endpoint=<endpoint>&after=<seconds> lists what a phone gets that was off all the time and is
 // on again so many seconds from now: a message replaces the one before it with the same topic, and is
@@ -60,11 +61,12 @@ createServer({ key: readFileSync(`${TLS}/push.key`), cert: readFileSync(`${TLS}/
   request.on('data', (chunk) => chunks.push(chunk))
   request.on('end', () => {
     const endpoint = `https://${request.headers.host}${request.url}`
+    const body = Buffer.concat(chunks)
     const [, wanted = '201', retryAfter, once] = /\/(\d{3}|slow|long)(?:-(\d+))?(-once)?\//.exec(request.url) ?? []
     const isLater = once && seen.has(endpoint)
     seen.add(endpoint)
-    const status = isLater ? 201 : Number(wanted)
-    arrived.push({ at: Date.now(), method: request.method, endpoint, headers: request.headers, body: Buffer.concat(chunks).toString('base64url'), status: wanted, accepted: status === 201 })
+    const status = body.length > 2744 ? 413 : isLater ? 201 : Number(wanted)
+    arrived.push({ at: Date.now(), method: request.method, endpoint, headers: request.headers, body: body.toString('base64url'), status: wanted, accepted: status === 201 })
     if (wanted === 'slow') return
     if (wanted === 'long') {
       response.writeHead(201)

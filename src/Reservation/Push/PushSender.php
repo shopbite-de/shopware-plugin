@@ -6,6 +6,7 @@ namespace ShopBite\Reservation\Push;
 
 use Psr\Clock\ClockInterface;
 use Psr\Log\LoggerInterface;
+use Psr\Log\LogLevel;
 use ShopBite\Reservation\ReservationRefused;
 use ShopBite\Reservation\ReservationStore;
 use ShopBite\Reservation\RestaurantCalendar;
@@ -71,7 +72,8 @@ final readonly class PushSender
 
             return;
         }
-        $this->logger->warning('A message to a guest about a table was not accepted by the push service.', [
+        // A refusal stays until somebody changes something, and a shop may log errors only.
+        $this->logger->log($answer->isRefused() ? LogLevel::ERROR : LogLevel::WARNING, 'A message to a guest about a table was not accepted by the push service.', [
             'service' => PushEndpoint::service($job->endpoint),
             'status' => $answer->status,
             'salesChannelId' => $salesChannelId,

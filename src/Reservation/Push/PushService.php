@@ -32,6 +32,15 @@ final readonly class PushService
     private const int IDLE_SECONDS = 5;
     private const int MAX_SECONDS = 10;
 
+    /**
+     * Every message is filled up to this many bytes before it is encrypted, so its length says nothing;
+     * the body has 102 more. A payload has about 200. The library's own 3052 are too many for Firefox on
+     * Android: Mozilla passes the body on to Google in base64 and answers 413 above about 3000 bytes,
+     * its documentation promises 2744. A payload of 1024 bytes and more would still go out, with a
+     * length of its own.
+     */
+    private const int PADDED_BYTES = 1024;
+
     /** What the push services keep a message for at most (Firebase: 28 days). */
     private const int MAX_TTL = 2419200;
 
@@ -62,7 +71,7 @@ final readonly class PushService
             ->add(TTLExtension::create())
             ->add(UrgencyExtension::create())
             ->add(TopicExtension::create())
-            ->add(PayloadExtension::create()->addContentEncoding(AES128GCM::create($this->clock)))
+            ->add(PayloadExtension::create()->addContentEncoding(AES128GCM::create($this->clock)->customPadding(self::PADDED_BYTES)))
             ->add(VAPIDExtension::create($contact, LcobucciProvider::create($key->public, $key->private), $this->clock))
             ->process(
                 Notification::create()

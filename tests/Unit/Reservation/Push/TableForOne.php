@@ -77,11 +77,13 @@ final class TableForOne implements MessageBusInterface
     public array $seen = [];
     /** @var list<array<string, string>> what other devices of the guest got */
     public array $gotByOthers = [];
+    /** @var array<string, int> kind and language => bytes of the whole body, also of a message that was not accepted */
+    public array $lengths = [];
     /** @var array<string, Phone> */
     private array $others = [];
     /** @var list<int> how many messages the phone had when the guest cancelled */
     public array $guestCancelledAfter = [];
-    /** @var list<string> */
+    /** @var list<string> level, message and context */
     public array $log = [];
     public bool $isWorkerRunning = true;
     public bool $isQueueThere = true;
@@ -134,7 +136,7 @@ final class TableForOne implements MessageBusInterface
 
             public function log($level, string|\Stringable $message, array $context = []): void
             {
-                $this->log[] = $message . ' ' . json_encode($context);
+                $this->log[] = $level . ' ' . $message . ' ' . json_encode($context);
             }
         };
         $limits = new GuestLimits($limiter);
@@ -147,6 +149,8 @@ final class TableForOne implements MessageBusInterface
         $this->book = new ReservationBook($store, $calendar, $work, $messages, $this->store, $this->clock);
         $client = new MockHttpClient(function (string $method, string $url, array $options): MockResponse {
             $response = ($this->pushService)();
+            $sent = json_decode(($this->others[$url] ?? $this->phone)->read($options['body']), true);
+            $this->lengths[$sent['kind'] . ' ' . $sent['language']] = \strlen($options['body']);
             if ($response->getInfo('http_code') === 201 && isset($this->others[$url])) {
                 $this->gotByOthers[] = json_decode($this->others[$url]->read($options['body']), true);
             } elseif ($response->getInfo('http_code') === 201) {
