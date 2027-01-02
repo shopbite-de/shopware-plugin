@@ -333,7 +333,8 @@ await step(early, 'cancel')
 const kept = (await enter(at(FREE, '22:30'), { tableIds: [T2] })).json
 sql(`UPDATE shopbite_reservation SET starts_at = starts_at - INTERVAL 31 DAY, ends_at = ends_at - INTERVAL 31 DAY, day = day - INTERVAL 31 DAY WHERE id = UNHEX('${old.id}');
   UPDATE shopbite_reservation SET cancelled_at = cancelled_at - INTERVAL 31 DAY WHERE id = UNHEX('${early.id}');
-  UPDATE shopbite_reservation_settings SET created_at = created_at - INTERVAL 3 DAY`)
+  -- A scheduler that runs may have had its first deletion already.
+  UPDATE shopbite_reservation_settings SET created_at = created_at - INTERVAL 3 DAY, last_deletion_at = NULL`)
 const listed = async (day) => (await desk('GET', `${base}?day=${day}`)).json.reservations.map((reservation) => reservation.id)
 check('deletion: an old one is not listed, before the task runs', !(await listed(inDays(-31))).includes(old.id) && !(await listed(FREE)).includes(early.id))
 equal('deletion: nor can it be changed', seen(await step({ ...old, revision: 2 }, 'free')), [404, 'SHOPBITE__RESERVATION_NOT_FOUND'])
@@ -726,7 +727,12 @@ console_('scheduled-task:run-single shopbite.reservation.delete_old')
 // ---- guests ask online
 const KEY = Object.fromEntries((await admin('POST', 'search/sales-channel', { ids: [A, B] })).json.data.map(({ id: channel, accessKey, attributes }) => [channel, accessKey ?? attributes.accessKey]))
 // Never seen by the shop before, so that no limit of an earlier check counts.
-const address = () => `198.${18 + randomBytes(1)[0] % 2}.${randomBytes(1)[0]}.${randomBytes(1)[0]}`
+// Never the same one twice: chance gives some client a fourth request in ten minutes, and a 429.
+let clients = randomBytes(4).readUInt32BE()
+const address = () => {
+  const client = ++clients % 131072
+  return `198.${18 + (client >> 16)}.${(client >> 8) % 256}.${client % 256}`
+}
 const phone = () => `+49 30 ${10_000_000 + randomBytes(4).readUInt32BE() % 89_999_999}`
 const phones = []
 const codes = []
@@ -1426,11 +1432,17 @@ const mails = []
       } })
     }
     const secrets = mails
+    // The message without the moment of sending, which has to be the one of its arrival.
+    const told = (phone_, arrival) => {
+      const { sentAt, ...message } = phone_.read(arrival.body)
+      return Math.abs(arrival.at - sentAt) < 5000 ? message : { sentAt, ...message }
+    }
     const push = async (route, code, own, more = {}, options) => guest(`reservation/push${route}`, { code, endpoint: own.endpoint, ...(route === '/subscribe' ? { p256dh: own.p256dh, auth: own.auth, language: 'de', publicKey } : {}), ...more }, options)
     const pushMine = (route, token, one, own, more = {}) => guest(`account/reservations/${one}/push${route}`, { endpoint: own.endpoint, ...(route === '/subscribe' ? { p256dh: own.p256dh, auth: own.auth, language: 'en', publicKey } : {}), ...more }, { token })
     const config = async (channel = A) => (await guest('config', null, { method: 'GET', channel })).json
     const stored_ = () => sql('SELECT (SELECT COUNT(*) FROM shopbite_reservation_push_subscription), (SELECT COUNT(*) FROM shopbite_reservation_push_message)')
-    const plans = (code) => sql(`SELECT m.kind, m.due_at, m.claimed_at IS NOT NULL FROM shopbite_reservation_push_message m JOIN shopbite_reservation_push_subscription p ON p.id = m.subscription_id WHERE p.reservation_id = UNHEX('${idOf(code)}') ORDER BY m.due_at, m.kind`).split('\n').filter(Boolean).map((row) => row.split('\t'))
+    // Those for another start are not right any more and never sent.
+    const plans = (code) => sql(`SELECT m.kind, m.due_at, m.claimed_at IS NOT NULL FROM shopbite_reservation_push_message m JOIN shopbite_reservation_push_subscription p ON p.id = m.subscription_id JOIN shopbite_reservation r ON r.id = p.reservation_id WHERE r.id = UNHEX('${idOf(code)}') AND m.starts_at = r.starts_at ORDER BY m.due_at, m.kind`).split('\n').filter(Boolean).map((row) => row.split('\t'))
     const round = () => console_(`scheduled-task:run-single ${TASK}`)
     const utc = (moment) => new Date(moment).toISOString().slice(0, 19).replace('T', ' ')
     const answered = async (startsAt, own, stepName = 'confirm') => {
@@ -1442,26 +1454,38 @@ const mails = []
     let publicKey = 'none'
 
     // Off, as it comes
+    const task = () => sql(`SELECT status, run_interval FROM scheduled_task WHERE name = '${TASK}'`)
+    // As after an installation: Shopware registers the task as active, its first run ends that.
     sql(`DELETE FROM scheduled_task WHERE name = '${TASK}'`)
+    console_('scheduled-task:register')
+    equal('push, off: the first run puts the task to rest', await until(() => task() === 'inactive\t300' || (round(), false)), true)
+    console_('scheduled-task:register')
+    equal('push, off: Shopware leaves it there', task(), 'inactive\t300')
     const phone1 = device()
     const silent = (await ask(at(FREE, '12:00'))).json
     equal('push, off: the setting', (await manager('GET', `${base}/settings`)).json.push, false)
     equal('push, off: the config of the shop is as before', Object.keys(await config()).includes('reservationPush'), false)
     equal('push, off: no route offers it', [await push('', silent.code, phone1), await push('/subscribe', silent.code, phone1), await push('/unsubscribe', silent.code, phone1)].map(seen), [PUSH_OFF, PUSH_OFF, PUSH_OFF])
     await step(await of(silent), 'confirm')
-    equal('push, off: nothing is stored, and there is no task', [stored_(), sql(`SELECT COUNT(*) FROM scheduled_task WHERE name = '${TASK}'`)], ['0\t0', '0'])
+    equal('push, off: nothing is stored, and the task rests', [stored_(), task()], ['0\t0', 'inactive\t300'])
     equal('push: only the management switches it', (await desk('PATCH', `${base}/settings`, { push: true })).status, 403)
     equal('push: on or off', seen(await manager('PATCH', `${base}/settings`, { push: 1 })), [400, 'SHOPBITE__RESERVATION_INVALID'])
 
     // On
     equal('push, on: the setting', (await manager('PATCH', `${base}/settings`, { push: true })).json.push, true)
-    equal('push, on: the task is scheduled', sql(`SELECT status, run_interval FROM scheduled_task WHERE name = '${TASK}'`), 'scheduled\t300')
+    // The scheduler may have it in hand already.
+    const runs = () => /^(scheduled|queued|running)\t300$/.test(task())
+    equal('push, on: the task runs', runs(), true)
+    sql(`DELETE FROM scheduled_task WHERE name = '${TASK}'`)
+    await manager('PATCH', `${base}/settings`, { push: true })
+    equal('push, on: the task runs, also when its row was missing', runs(), true)
     publicKey = (await config()).reservationPush?.publicKey
     equal('push, on: the config has the public key and nothing else', [Object.keys((await config()).reservationPush), /^[\w-]{87}$/.test(publicKey)], [['publicKey'], true])
     await admin('PATCH', `_action/shopbite/reservations/${B}/settings`, { reservations: 'book', push: true })
     const keyOfB = (await config(B)).reservationPush.publicKey
     check('push, on: another restaurant has another key', keyOfB !== publicKey && keyOfB.length === 87)
     await admin('PATCH', `_action/shopbite/reservations/${B}/settings`, { push: false })
+    equal('push, on: the task runs while one restaurant needs it', runs(), true)
     clear()
 
     // Subscribe, ask, unsubscribe
@@ -1505,20 +1529,20 @@ const mails = []
     const [first_] = await got(tablet) ?? []
     console.log(`     push: confirmed in ${tookStep} ms, with the push service after ${first_?.at - tapped} ms`)
     check('push, confirmed: within a minute of the answer of the staff', first_ && first_.at - tapped < 60_000, first_)
-    equal('push, confirmed: what the service worker gets', tablet.read(first_.body), { version: 1, kind: 'confirmed', state: 'confirmed', date: FREE, time: '12:00', language: 'en', reference: inAccount.json.reference })
+    equal('push, confirmed: what the service worker gets', told(tablet, first_), { version: 1, kind: 'confirmed', state: 'confirmed', date: FREE, time: '12:00', language: 'en', reference: inAccount.json.reference })
     const [, jwt, k] = /^vapid t=([\w.-]+), ?k=([\w-]+)$/.exec(first_.headers.authorization)
     const signer = createPublicKey({ format: 'jwk', key: { kty: 'EC', crv: 'P-256', x: Buffer.from(publicKey, 'base64url').subarray(1, 33).toString('base64url'), y: Buffer.from(publicKey, 'base64url').subarray(33).toString('base64url') } })
     const claims = JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url'))
     equal('push, confirmed: signed by the restaurant for this push service', [k, verify('sha256', jwt.split('.').slice(0, 2).join('.'), { key: signer, dsaEncoding: 'ieee-p1363' }, Buffer.from(jwt.split('.')[2], 'base64url')), claims.aud], [publicKey, true, 'https://web.push.apple.com'])
     const ttl = (Date.parse(at(FREE, '12:00')) - tapped) / 1000
-    equal('push, confirmed: the headers', [first_.method, first_.headers['content-encoding'], first_.headers.urgency, first_.headers.topic, Math.abs(Number(first_.headers.ttl) - ttl) < 60], ['POST', 'aes128gcm', 'high', inAccount.json.reference, true])
+    equal('push, confirmed: the headers', [first_.method, first_.headers['content-encoding'], first_.headers.urgency, /^[\w-]{32}$/.test(first_.headers.topic), Math.abs(Number(first_.headers.ttl) - ttl) < 60], ['POST', 'aes128gcm', 'high', true, true])
     const dayBefore = at(inDays(5), '12:00')
     equal('push, confirmed: both reminders are planned', plans(own.code).slice(-2).map(([kind, due, isOut]) => [kind, due.slice(0, 19), isOut]), [['reminder24', utc(dayBefore), '0'], ['reminder2', utc(Date.parse(at(FREE, '12:00')) - 7200_000), '0']])
 
     // Moved
     await forget()
     const other_ = (await step(yes, 'move', { startsAt: at(FREE, '14:30') })).json
-    equal('push, moved: the new time', tablet.read((await got(tablet))?.[0].body), { version: 1, kind: 'moved', state: 'confirmed', date: FREE, time: '14:30', language: 'en', reference: inAccount.json.reference })
+    equal('push, moved: the new time', told(tablet, (await got(tablet))?.[0]), { version: 1, kind: 'moved', state: 'confirmed', date: FREE, time: '14:30', language: 'en', reference: inAccount.json.reference })
     equal('push, moved: the reminders follow', plans(own.code).filter(([, , isOut]) => isOut === '0').map(([, due]) => due.slice(0, 19)), [utc(at(inDays(5), '14:30')), utc(Date.parse(at(FREE, '12:30')))])
 
     // The reminders, with their moment brought here
@@ -1530,7 +1554,7 @@ const mails = []
     due(own.code, 'reminder24', 10)
     round()
     round()
-    equal('push, reminders: the day before', tablet.read((await got(tablet))?.[0].body), { version: 1, kind: 'reminder24', state: 'confirmed', date: FREE, time: '14:30', language: 'en', reference: inAccount.json.reference })
+    equal('push, reminders: the day before', told(tablet, (await got(tablet))?.[0]), { version: 1, kind: 'reminder24', state: 'confirmed', date: FREE, time: '14:30', language: 'en', reference: inAccount.json.reference })
     due(own.code, 'reminder2', 1801)
     round()
     await sleep(3000)
@@ -1540,6 +1564,24 @@ const mails = []
     round()
     await sleep(3000)
     equal('push, reminders: none for a cancelled table', [(await arrivals()).length, other_.state], [1, 'confirmed'])
+    clear()
+
+    // A phone that is off: what the push service keeps for it
+    await forget()
+    const asleep = device()
+    const waits = async (after) => (await (await fetch(`${PUSH}/waiting?${new URLSearchParams({ endpoint: asleep.endpoint, after })}`)).json()).map(({ body }) => asleep.read(body)).map(({ kind, time }) => `${kind} ${time}`)
+    const late = await answered(at(FREE, '12:00'), asleep)
+    await got(asleep)
+    due(late.code, 'reminder24', 10)
+    round()
+    await got(asleep, 2)
+    equal('push, phone off: a reminder leaves the answer alone, and is gone first', [await waits(0), await waits(1800)], [['confirmed 12:00', 'reminder24 12:00'], ['confirmed 12:00']])
+    await step(await of(late), 'move', { startsAt: at(FREE, '16:00') })
+    await got(asleep, 3)
+    due(late.code, 'reminder2', 10)
+    round()
+    await got(asleep, 4)
+    equal('push, phone off: moved stays, the older answer and the older reminder are replaced', [await waits(0), await waits(1800)], [['moved 16:00', 'reminder2 16:00'], ['moved 16:00']])
     clear()
 
     // Declined, and nothing else
@@ -1573,6 +1615,16 @@ const mails = []
     const answers_ = (await arrivals()).filter(({ endpoint }) => [gone, moved_, slow, long].some((one) => one.endpoint === endpoint))
     equal('push: every other answer is final, and a redirect is not followed', [answers_.length, (await arrivals()).some(({ endpoint }) => endpoint.endsWith('/redirected'))], [4, false])
     equal('push, 410: the subscription is deleted, the others stay', [(await push('', all.code, gone)).json.subscribed, (await push('', all.code, slow)).json.subscribed, stored_().split('\t')[0]], [false, true, '4'])
+    equal('push: who got it and says nothing is not asked again', sql(`SELECT COUNT(*) FROM shopbite_reservation_push_message WHERE kind = 'confirmed' AND claimed_at IS NULL`), '0')
+    clear()
+
+    // No such host: nobody has got it
+    const nobody = device('201', `${randomBytes(8).toString('hex')}.notify.windows.com`)
+    const unheard = (await ask(at(FREE, '12:00'))).json
+    await push('/subscribe', unheard.code, nobody)
+    await step(await of(unheard), 'confirm')
+    const open_ = () => sql(`SELECT attempts, claimed_at IS NULL, due_at > UTC_TIMESTAMP(3) + INTERVAL 30 SECOND FROM shopbite_reservation_push_message WHERE kind = 'confirmed'`)
+    equal('push: without a connection it is tried again in a minute', await until(() => open_() === '1\t1\t1', 20), true)
     clear()
 
     // Several workers at once
@@ -1624,6 +1676,7 @@ const mails = []
     await push('/subscribe', end.code, phone1)
     await manager('PATCH', `${base}/settings`, { push: false })
     equal('push, off again: every device is forgotten', [stored_(), Object.keys(await config()).includes('reservationPush')], ['0\t0', false])
+    equal('push, off again: the task rests', await until(() => task() === 'inactive\t300', 20), true)
     await forget()
     await step(await of(end), 'confirm')
     await sleep(3000)

@@ -22,7 +22,10 @@
 //
 // What it answers is in the path of the endpoint: /.../<status>[-<Retry-After>][-once]/<anything>, e.g.
 // /push/410/x, /push/429-3-once/x; /push/slow/x never answers, /push/long/x never stops. Else 201.
-// On port 8080, without https: GET / lists what has arrived, DELETE / forgets it.
+// On port 8080, without https: GET / lists what has arrived, DELETE / forgets it. GET
+// /waiting?endpoint=<endpoint>&after=<seconds> lists what a phone gets that was off all the time and is
+// on again so many seconds from now: a message replaces the one before it with the same topic, and is
+// gone after its time to live (RFC 8030, 5.2 and 5.4).
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer as createPlain } from 'node:http'
@@ -42,6 +45,15 @@ if (!existsSync(`${TLS}/bundle.crt`)) {
 }
 
 let arrived = []
+const waiting = (phone, moment) => {
+  const kept = new Map()
+  for (const message of arrived.filter(({ endpoint, accepted }) => endpoint === phone && accepted)) {
+    const topic = message.headers.topic ?? Symbol('none')
+    kept.delete(topic)
+    kept.set(topic, message)
+  }
+  return [...kept.values()].filter(({ at, headers }) => at + 1000 * Number(headers.ttl) > moment)
+}
 const seen = new Set()
 createServer({ key: readFileSync(`${TLS}/push.key`), cert: readFileSync(`${TLS}/push.crt`) }, (request, response) => {
   const chunks = []
@@ -52,7 +64,7 @@ createServer({ key: readFileSync(`${TLS}/push.key`), cert: readFileSync(`${TLS}/
     const isLater = once && seen.has(endpoint)
     seen.add(endpoint)
     const status = isLater ? 201 : Number(wanted)
-    arrived.push({ at: Date.now(), method: request.method, endpoint, headers: request.headers, body: Buffer.concat(chunks).toString('base64url'), status: wanted })
+    arrived.push({ at: Date.now(), method: request.method, endpoint, headers: request.headers, body: Buffer.concat(chunks).toString('base64url'), status: wanted, accepted: status === 201 })
     if (wanted === 'slow') return
     if (wanted === 'long') {
       response.writeHead(201)
@@ -67,5 +79,6 @@ createServer({ key: readFileSync(`${TLS}/push.key`), cert: readFileSync(`${TLS}/
 createPlain((request, response) => {
   if (request.method === 'DELETE') arrived = []
   response.setHeader('content-type', 'application/json')
-  response.end(JSON.stringify(arrived))
+  const url = new URL(request.url, 'http://localhost')
+  response.end(JSON.stringify(url.pathname === '/waiting' ? waiting(url.searchParams.get('endpoint'), Date.now() + 1000 * Number(url.searchParams.get('after'))) : arrived))
 }).listen(8080)
