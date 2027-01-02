@@ -8,6 +8,7 @@ use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\UsesNamespace;
 use PHPUnit\Framework\TestCase;
+use ShopBite\Reservation\Push\PushKind;
 use ShopBite\Reservation\Push\PushMessageDue;
 use ShopBite\Reservation\Step;
 use Symfony\Component\HttpClient\Exception\TransportException;
@@ -673,6 +674,36 @@ class PushWalkTest extends TestCase
     }
 
     /**
+     * Mozilla sends a message to Firefox on Android through Google. Its service makes a JSON of it with
+     * the body in base64, and refuses one of more than 4096 bytes with 413 (autopush-rs,
+     * routers/fcm/client.rs and routers/common.rs). Its documentation promises 2744 bytes of body. The
+     * others take 4096 and more.
+     */
+    public function testEveryMessageHasTheSameLengthAndFitsEveryPushService(): void
+    {
+        $lengths = [];
+        foreach (['de', 'en'] as $language) {
+            $declined = $this->table();
+            $declined->subscribe(language: $language);
+            $declined->staff(Step::Decline);
+            $table = $this->table();
+            $table->subscribe(language: $language);
+            $table->staff(Step::Move, '2027-01-09 20:00');
+            $table->staff(Step::Confirm);
+            $table->until('2027-01-09 19:00');
+            $table->staff(Step::Cancel);
+            $lengths += $declined->lengths + $table->lengths;
+        }
+
+        self::assertCount(2 * \count(PushKind::cases()), $lengths, implode(', ', array_keys($lengths)));
+        self::assertCount(1, array_unique($lengths), json_encode($lengths) ?: '');
+        $length = max($lengths);
+        $forGoogle = json_encode(['chid' => '00000000-0000-0000-0000-000000000000', 'body' => Phone::base64url(str_repeat('x', $length)), 'con' => 'aes128gcm']);
+        self::assertLessThanOrEqual(4096, \strlen((string) $forGoogle));
+        self::assertLessThanOrEqual(2744, $length);
+    }
+
+    /**
      * Each device by what it has heard itself.
      */
     public function testTwoDevicesOfOneGuest(): void
@@ -776,14 +807,18 @@ class PushWalkTest extends TestCase
     }
 
     /**
-     * @return iterable<string, array{int, array<string, string>, list<string>, bool}> status, headers, moments at which it was asked, whether the device stays
+     * @return iterable<string, array{int, array<string, string>, list<string>, bool, 4?: string}> status, headers, moments at which it was asked, whether the device stays, level of the log
      */
     public static function answers(): iterable
     {
         yield 'gone' => [410, [], ['12:00'], false];
         yield 'not found' => [404, [], ['12:00'], false];
         yield 'an error' => [500, [], ['12:00'], true];
-        yield 'refused' => [403, [], ['12:00'], true];
+        // The next message would fare no better, so somebody has to look.
+        yield 'not understood' => [400, [], ['12:00'], true, 'error'];
+        yield 'a signature it does not take' => [401, [], ['12:00'], true, 'error'];
+        yield 'refused' => [403, [], ['12:00'], true, 'error'];
+        yield 'too large' => [413, [], ['12:00'], true, 'error'];
         yield 'down without a word' => [503, [], ['12:00'], true];
         // Every minute, at the next look of the queue or of the scheduled task (12:05).
         yield 'too many' => [429, [], ['12:00', '12:02', '12:04', '12:05', '12:06'], true];
@@ -798,7 +833,7 @@ class PushWalkTest extends TestCase
      * @param list<string>          $moments
      */
     #[DataProvider('answers')]
-    public function testThePushServiceSaysNo(int $status, array $headers, array $moments, bool $isKept): void
+    public function testThePushServiceSaysNo(int $status, array $headers, array $moments, bool $isKept, string $level = 'warning'): void
     {
         $table = $this->table();
         $asked = [];
@@ -813,7 +848,7 @@ class PushWalkTest extends TestCase
         self::assertSame($moments, $asked);
         $this->assertNothingIsInTheWayOfTheStaff($table);
         self::assertSame($isKept, $table->isSubscribed());
-        self::assertSame($isKept ? 1 : 0, \count($table->log));
+        self::assertSame($isKept ? [$level] : [], array_map(static fn (string $line): string => explode(' ', $line)[0], $table->log));
         self::assertStringNotContainsString($table->phone->endpoint, str_replace('\/', '/', implode('', $table->log)));
     }
 

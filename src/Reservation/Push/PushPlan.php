@@ -87,7 +87,9 @@ use ShopBite\Reservation\ReservationStates;
  *   then, if it is still right then, MAX_ATTEMPTS times in all.
  * - There was no connection (no address, refused, no TLS): nothing was sent, so it is open again after
  *   PushAnswer::WAITS, as often. Every other failure is final, also 500, 502, 503 without Retry-After
- *   and an answer that does not come: the message may have been taken, and rather none than two.
+ *   and an answer that does not come: the message may have been taken, and rather none than two. A
+ *   refusal (400, 401, 403, 413) is final too, because the same message would be refused again; it is an
+ *   error in the log, the others are warnings.
  * - The push service does not know the device any more (404, 410): the subscription is deleted.
  * - The visit is over, or it was declined and the guest has been told: the subscription is deleted.
  *
