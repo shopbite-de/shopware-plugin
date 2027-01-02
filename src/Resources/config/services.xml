@@ -197,6 +197,8 @@
         <!-- Not Shopware's client, which logs every address -->
         <service id="shopbite.reservation.push_client" class="Symfony\Contracts\HttpClient\HttpClientInterface">
             <factory class="ShopBite\Reservation\Push\PushService" method="client"/>
+            <!-- It remembers the address of a host, and a worker lives for long -->
+            <tag name="kernel.reset" method="reset"/>
         </service>
         <service id="ShopBite\Reservation\Push\PushService">
             <argument type="service" id="shopbite.reservation.push_client"/>

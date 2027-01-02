@@ -10,6 +10,7 @@ use PHPUnit\Framework\Attributes\UsesNamespace;
 use PHPUnit\Framework\TestCase;
 use ShopBite\Reservation\Push\PushMessageDue;
 use ShopBite\Reservation\Step;
+use Symfony\Component\HttpClient\Exception\TransportException;
 use Symfony\Component\HttpClient\Response\MockResponse;
 
 /**
@@ -178,6 +179,75 @@ class PushWalkTest extends TestCase
             $table->isQueueThere = true;
         }, ['2027-01-05 12:05 confirmed for 2027-01-09 19:00', self::DAY, self::HOURS]];
 
+        // What the push service keeps, by the last table in PushPlan.
+        yield 'the phone is off from the answer until after the first reminder' => [static function (TableForOne $table) use ($confirm): void {
+            $table->isPhoneOff = true;
+            $confirm($table);
+            $table->until('2027-01-08 20:00');
+            $table->switchPhoneOn();
+        }, ['2027-01-08 20:00 confirmed for 2027-01-09 19:00', self::HOURS]];
+        yield 'the phone is on again while the reminder is right' => [static function (TableForOne $table) use ($confirm): void {
+            $table->isPhoneOff = true;
+            $confirm($table);
+            $table->until('2027-01-08 19:10');
+            $table->switchPhoneOn();
+        }, ['2027-01-08 19:10 confirmed for 2027-01-09 19:00', '2027-01-08 19:10 reminder24 for 2027-01-09 19:00', self::HOURS]];
+        yield 'moved while the phone is off, and a reminder after it' => [static function (TableForOne $table) use ($confirm): void {
+            $confirm($table);
+            $table->isPhoneOff = true;
+            $table->staff(Step::Move, '2027-01-09 20:00');
+            $table->until('2027-01-09 19:00');
+            $table->switchPhoneOn();
+        }, [self::TOLD, '2027-01-09 19:00 moved for 2027-01-09 20:00']];
+        yield 'confirmed and moved while the phone is off' => [static function (TableForOne $table) use ($confirm): void {
+            $table->isPhoneOff = true;
+            $confirm($table);
+            $table->staff(Step::Move, '2027-01-09 20:00');
+            $table->until('2027-01-06 12:00');
+            $table->switchPhoneOn();
+        }, ['2027-01-06 12:00 moved for 2027-01-09 20:00', '2027-01-08 20:00 reminder24 for 2027-01-09 20:00', '2027-01-09 18:00 reminder2 for 2027-01-09 20:00']];
+        yield 'moved and confirmed while the phone is off' => [static function (TableForOne $table) use ($confirm): void {
+            $table->isPhoneOff = true;
+            $table->staff(Step::Move, '2027-01-09 20:00');
+            $confirm($table);
+            $table->until('2027-01-06 12:00');
+            $table->switchPhoneOn();
+        }, ['2027-01-06 12:00 confirmed for 2027-01-09 20:00', '2027-01-08 20:00 reminder24 for 2027-01-09 20:00', '2027-01-09 18:00 reminder2 for 2027-01-09 20:00']];
+        yield 'moved to an earlier time and not heard before it: nothing is left with the old one' => [static function (TableForOne $table) use ($confirm): void {
+            $table->isPhoneOff = true;
+            $confirm($table);
+            $table->staff(Step::Move, '2027-01-09 18:00');
+            $table->until('2027-01-09 18:30');
+            $table->switchPhoneOn();
+        }, []];
+        yield 'moved while the phone is off and the old reminder waits: the move comes last' => [static function (TableForOne $table) use ($confirm): void {
+            $confirm($table);
+            $table->until('2027-01-08 18:50');
+            $table->isPhoneOff = true;
+            $table->until('2027-01-08 19:10');
+            $table->staff(Step::Move, '2027-01-09 20:00');
+            $table->until('2027-01-08 19:20');
+            $table->switchPhoneOn();
+        }, [self::TOLD, '2027-01-08 19:20 reminder24 for 2027-01-09 19:00', '2027-01-08 19:20 moved for 2027-01-09 20:00', '2027-01-08 20:00 reminder24 for 2027-01-09 20:00', '2027-01-09 18:00 reminder2 for 2027-01-09 20:00']];
+
+        yield 'subscribed again between the moment of a reminder and the task' => [static function (TableForOne $table) use ($confirm): void {
+            $confirm($table);
+            $table->until('2027-01-08 18:58');
+            $table->stopWorker();
+            $table->until('2027-01-08 19:02');
+            $table->subscribe(language: 'en');
+            $table->startWorker();
+        }, [self::TOLD, '2027-01-08 19:02 reminder24 for 2027-01-09 19:00', '2027-01-09 17:02 reminder2 for 2027-01-09 19:00']];
+        yield 'cancelled and restored between the moment of a reminder and the task' => [static function (TableForOne $table) use ($confirm): void {
+            $confirm($table);
+            $table->until('2027-01-08 18:58');
+            $table->stopWorker();
+            $table->until('2027-01-08 19:02');
+            $table->staff(Step::Cancel);
+            $table->staff(Step::Restore);
+            $table->startWorker();
+        }, [self::TOLD, '2027-01-08 19:02 reminder24 for 2027-01-09 19:00', '2027-01-09 17:02 reminder2 for 2027-01-09 19:00']];
+
         yield 'the guest switches it off' => [static function (TableForOne $table) use ($confirm): void {
             $confirm($table);
             self::assertTrue($table->isSubscribed());
@@ -208,6 +278,7 @@ class PushWalkTest extends TestCase
         $table->until($end);
 
         self::assertSame($heard, $table->heard());
+        $this->assertNothingIsInTheWayOfTheStaff($table);
         $table->set(['push' => true]);
         $table->until(new \DateTimeImmutable($end)->modify('+10 minutes')->format('Y-m-d H:i'));
         self::assertSame([0, 0], [$table->count('subscription'), $table->count('message')], 'Deleted after the visit.');
@@ -255,6 +326,7 @@ class PushWalkTest extends TestCase
                         $table->until('2027-01-09 17:40');
                         $table->startWorker();
                         $table->until('2027-01-09 20:05');
+                        $this->assertNothingIsInTheWayOfTheStaff($table);
                         $this->assertEveryMessageWasRight($table, $one . ', ' . $two . ', ' . $three . ', ' . $four);
                         foreach ($table->got as $message) {
                             $arrived[$message['kind']] = ($arrived[$message['kind']] ?? 0) + 1;
@@ -266,6 +338,15 @@ class PushWalkTest extends TestCase
         ksort($arrived);
 
         self::assertSame(['confirmed', 'declined', 'moved', 'reminder2', 'reminder24'], array_keys($arrived));
+    }
+
+    /**
+     * A worker that writes without the lock between two statements of a step makes the step fail
+     * (MariaDB error 1020, a deadlock), and the queue must not hear of what can still be rolled back.
+     */
+    private function assertNothingIsInTheWayOfTheStaff(TableForOne $table): void
+    {
+        self::assertSame([[], []], [$table->connection->unlocked, $table->early]);
     }
 
     private function assertEveryMessageWasRight(TableForOne $table, string $events): void
@@ -327,6 +408,7 @@ class PushWalkTest extends TestCase
             'time' => '19:00',
             'language' => 'en',
             'reference' => $table->subscribe()['reference'],
+            'sentAt' => 1000 * new \DateTimeImmutable('2027-01-05 12:00 Europe/Berlin')->getTimestamp(),
         ], $table->got[0]);
     }
 
@@ -380,9 +462,60 @@ class PushWalkTest extends TestCase
         $table->until('2027-01-06 12:00');
 
         self::assertSame($moments, $asked);
+        $this->assertNothingIsInTheWayOfTheStaff($table);
         self::assertSame($isKept, $table->isSubscribed());
         self::assertSame($isKept ? 1 : 0, \count($table->log));
         self::assertStringNotContainsString($table->phone->endpoint, str_replace('\/', '/', implode('', $table->log)));
+    }
+
+    public function testWithoutAConnectionItIsTriedAgainAFewTimes(): void
+    {
+        $table = $this->table();
+        $asked = [];
+        $table->pushService = static function () use ($table, &$asked): never {
+            $asked[] = $table->local('H:i');
+
+            throw new TransportException('Could not resolve host: ' . $table->phone->endpoint);
+        };
+        $table->staff(Step::Confirm);
+        $table->until('2027-01-06 12:00');
+
+        // After one minute, five, fifteen and an hour, each at the next look of the queue or the task.
+        self::assertSame(['12:00', '12:02', '12:08', '12:24', '13:24'], $asked);
+        self::assertTrue($table->isSubscribed());
+        self::assertCount(1, $table->log);
+        self::assertStringNotContainsString('fcm.googleapis.com/', str_replace('\/', '/', implode('', $table->log)));
+    }
+
+    public function testAfterAnInterruptionTheAnswerArrivesOnce(): void
+    {
+        $table = $this->table();
+        $works = $table->pushService;
+        $table->pushService = static fn (): never => throw new TransportException('Connection refused');
+        $table->staff(Step::Confirm);
+        $table->until('2027-01-05 12:10');
+        $table->pushService = $works;
+        $table->until('2027-01-06 12:00');
+
+        self::assertSame(['2027-01-05 12:24 confirmed for 2027-01-09 19:00'], $table->heard());
+    }
+
+    /**
+     * A step that holds the book is not disturbed: the worker finds it busy and leaves the message to
+     * the scheduled task.
+     */
+    public function testWhileTheBookIsBusyNothingIsTaken(): void
+    {
+        $table = $this->table();
+        $table->stopWorker();
+        $table->staff(Step::Confirm);
+        $table->connection->isBusy = true;
+        $table->startWorker();
+        self::assertSame([], $table->got);
+        $table->connection->isBusy = false;
+        $table->until('2027-01-05 12:06');
+
+        self::assertSame(['2027-01-05 12:05 confirmed for 2027-01-09 19:00'], $table->heard());
     }
 
     public function testAReminderIsNotTriedAgainOnceItIsLate(): void

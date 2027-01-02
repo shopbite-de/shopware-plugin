@@ -15,11 +15,18 @@ use ShopBite\Reservation\Push\PushKeys;
 use ShopBite\Reservation\Push\PushKind;
 use ShopBite\Reservation\Push\PushService;
 use Symfony\Component\Clock\MockClock;
+use Symfony\Component\Config\FileLocator;
+use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\DependencyInjection\Loader\XmlFileLoader;
 use Symfony\Component\HttpClient\Exception\TransportException;
+use Symfony\Component\HttpClient\HttpClient;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\NoPrivateNetworkHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
+use Symfony\Contracts\HttpClient\ResponseInterface;
+use Symfony\Contracts\HttpClient\ResponseStreamInterface;
+use Symfony\Contracts\Service\ResetInterface;
 
 #[CoversClass(PushService::class)]
 #[CoversClass(PushAnswer::class)]
@@ -119,7 +126,53 @@ class PushServiceTest extends TestCase
     {
         $answer = $this->send(new MockHttpClient(static fn (): never => throw new TransportException('fcm.googleapis.com/secret')), $this->now->modify('+1 hour'));
 
-        self::assertSame([0, false, false, null], [$answer->status, $answer->isAccepted(), $answer->isGone(), $answer->waitSeconds($this->now)]);
+        self::assertSame([0, false, false, 60], [$answer->status, $answer->isAccepted(), $answer->isGone(), $answer->waitSeconds($this->now, 1)]);
+    }
+
+    /**
+     * With a real client: whether the message can have arrived decides if it is sent again.
+     */
+    public function testWhetherItCanHaveArrived(): void
+    {
+        $server = stream_socket_server('tcp://127.0.0.1:0');
+        self::assertNotFalse($server);
+        $name = (string) stream_socket_get_name($server, false);
+        $client = HttpClient::create(['timeout' => 0.3]);
+        $send = fn (): PushAnswer => new PushService(new class ($client) implements HttpClientInterface {
+            public function __construct(private HttpClientInterface $client)
+            {
+            }
+
+            public function request(string $method, string $url, array $options = []): ResponseInterface
+            {
+                return $this->client->request($method, $url, ['timeout' => 0.3, 'max_duration' => 0.3] + $options);
+            }
+
+            public function stream(ResponseInterface|iterable $responses, ?float $timeout = null): ResponseStreamInterface
+            {
+                return $this->client->stream($responses, $timeout);
+            }
+
+            public function withOptions(array $options): static
+            {
+                return $this;
+            }
+        })->send($this->job($this->now), $this->key, '{}', $this->now->modify('+1 hour'), 'topic', 'https://shop.example');
+
+        // Somebody answers the phone and says nothing: no TLS.
+        $this->phone = new Phone('https://' . $name . '/x');
+        self::assertSame(60, $send()->waitSeconds($this->now, 1));
+        // The connection is there and the message out, but no answer comes.
+        $this->phone = new Phone('http://' . $name . '/x');
+        self::assertSame([0, null], [$send()->status, $send()->waitSeconds($this->now, 1)]);
+        // Refused.
+        fclose($server);
+        self::assertSame(60, $send()->waitSeconds($this->now, 1));
+    }
+
+    public function testTheWaitsWithoutAConnectionGrowAndEnd(): void
+    {
+        self::assertSame([60, 300, 900, 3600, null], array_map(fn (int $attempts): ?int => new PushAnswer(0, null, false)->waitSeconds($this->now, $attempts), range(1, 5)));
     }
 
     public function testARedirectIsNotFollowed(): void
@@ -143,6 +196,18 @@ class PushServiceTest extends TestCase
         self::assertSame(0, $this->send(PushService::client(), $this->now->modify('+1 hour'))->status);
     }
 
+    /**
+     * A worker that lives for weeks must not keep the address a push service had at its start.
+     */
+    public function testTheAddressesAreForgottenBetweenMessages(): void
+    {
+        $container = new ContainerBuilder();
+        new XmlFileLoader($container, new FileLocator(\dirname(__DIR__, 4) . '/src/Resources/config'))->load('services.xml');
+
+        self::assertSame([['method' => 'reset']], $container->getDefinition('shopbite.reservation.push_client')->getTag('kernel.reset'));
+        self::assertInstanceOf(ResetInterface::class, PushService::client());
+    }
+
     #[TestWith([429, null, 60])]
     #[TestWith([429, '7', 7])]
     #[TestWith([429, '0', 1])]
@@ -156,14 +221,18 @@ class PushServiceTest extends TestCase
     #[TestWith([410, '7', null])]
     public function testOnlyWhoAsksForItIsAskedAgain(int $status, ?string $retryAfter, ?int $seconds): void
     {
-        self::assertSame($seconds, new PushAnswer($status, $retryAfter)->waitSeconds($this->now));
+        self::assertSame($seconds, new PushAnswer($status, $retryAfter)->waitSeconds($this->now, 1));
+        self::assertNull(new PushAnswer($status, $retryAfter)->waitSeconds($this->now, 5));
     }
 
     private function send(HttpClientInterface $client, \DateTimeImmutable $validUntil, string $payload = '{"kind":"confirmed"}'): PushAnswer
     {
-        $job = new PushJob(PushKind::Confirmed, $this->now, $validUntil, 1, '', $this->phone->endpoint, $this->phone->publicKey, $this->phone->auth, 'de', $this->key->fingerprint(), self::CHANNEL, '', 'confirmed', $this->now);
+        return new PushService($client, new MockClock($this->now))->send($this->job($validUntil), $this->key, $payload, $validUntil, 'topic', 'https://shop.example');
+    }
 
-        return new PushService($client, new MockClock($this->now))->send($job, $this->key, $payload, $validUntil, 'topic', 'https://shop.example');
+    private function job(\DateTimeImmutable $validUntil): PushJob
+    {
+        return new PushJob(PushKind::Confirmed, $this->now, $validUntil, 1, '', $this->phone->endpoint, $this->phone->publicKey, $this->phone->auth, 'de', $this->key->fingerprint(), '', 'confirmed', $this->now);
     }
 
     private static function isSigned(string $token, string $publicKey): bool

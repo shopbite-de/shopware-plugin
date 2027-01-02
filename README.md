@@ -729,7 +729,7 @@ A request holds its table for `holdMinutes` of opening time (holidays do not cou
 
 A guest who wants it gets messages about one table on their device, also while the page is closed (Web Push): the restaurant has confirmed or declined it, or moved it to another day or time, and a reminder 24 hours and 2 hours before. Nothing else. It is off by default and switched on per restaurant with [`push`](#settings). The plugin sends the messages itself, through Shopware's queue, to the push service of the browser.
 
-It needs a message worker and the scheduled tasks that run all the time, like every shop. With the worker running a guest hears of an answer within seconds, and of a reminder at most five minutes after its moment (the interval of the task `shopbite.reservation.push_messages`). A step of the staff never waits for a push service and never fails because of one. The server needs https to the hosts below; without them everything else works as before.
+It needs a message worker and the scheduled tasks that run all the time, like every shop. With the worker running a guest hears of an answer within seconds, and of a reminder at most five minutes after its moment (the interval of the task `shopbite.reservation.push_messages`). While no restaurant of the shop has the messages on, that task is inactive: Shopware registers it as active with an installation or an update, and its first run ends that with one query. The setting switches it on again, also when its row is missing. A step of the staff never waits for a push service and never fails because of one. The server needs https to the hosts below; without them everything else works as before.
 
 #### Is it there
 
@@ -779,19 +779,21 @@ All three answer 200:
 The `push` event has this JSON, and no text: the service worker of the storefront writes it, because that is where the languages and the tone of the shop are.
 
 ```json
-{"version": 1, "kind": "moved", "state": "confirmed", "date": "2027-01-09", "time": "19:30", "language": "de", "reference": "FpI1QUiipj7fRwIWAHhnKdGSnQiVWdym"}
+{"version": 1, "kind": "moved", "state": "confirmed", "date": "2027-01-09", "time": "19:30", "language": "de", "reference": "FpI1QUiipj7fRwIWAHhnKdGSnQiVWdym", "sentAt": 1799436600000}
 ```
 
 | `kind` | |
 | --- | --- |
 | `confirmed`, `declined` | the answer of the restaurant |
-| `moved` | another day or time. `state` is `confirmed`, or `requested` when the answer is still to come |
+| `moved` | another day or time. `state` is `confirmed`, or `requested` when the answer is still to come. Say that too: it can be the first the guest hears |
 | `reminder24`, `reminder2` | the visit is at this time on the next day; in two hours |
 
 - `date` and `time` are those on the clock of the restaurant. Show them as they are, and convert no time zone. 00:30 has the date of the calendar, not `day` of the status, which is the evening before.
-- Show a notification for every message, also for an unknown `kind` or `version` (browsers end a subscription that stays silent): a general text that leads to the page.
+- More kinds may follow. Of an unknown `kind` or `version` take nothing but `language` and `reference`, no day and no time, and show a general text that leads to the page: "There is news about your table". Showing nothing is not possible: browsers then show a text of their own or end the subscription.
 - There is no name, no number and no code in it. The message is encrypted for the browser, but a notification can be read on a locked screen and is kept by the browser, and the code is the key to the table. **To open the page** the service worker takes the page of the tables in `language`; the storefront knows from `reference` which one it is, because it has kept the code on its side.
-- Use `reference` as the `tag` of the notification, so the next message replaces the last. The push service does the same with what a switched-off phone has not got yet.
+- `sentAt` is the moment of sending in milliseconds since 1970.
+- **What replaces what.** Show an answer (every kind but the reminders) with the `tag` `<reference>`, a reminder with `<reference>-reminder`. So a newer answer replaces the older one, and a reminder never covers that the table was moved. Close the open reminder when an answer comes: it may have the old time. A phone that was off can get them in the wrong order: when the open answer has a later `sentAt` than the message that arrives, show that answer again and not the message.
+- The push service does the same for a phone that is off: it keeps the last answer until the visit begins, and the last reminder for half an hour.
 
 For the storefront:
 
@@ -811,12 +813,13 @@ For the storefront:
 | another table, name, number or number of people, a cancellation | none |
 | cancelled, declined, expired, seated, no-show | no reminder |
 | the staff restores a cancelled one | the reminders that are to come; `confirmed` only if this device has never got it |
+| a device subscribes again, with another language or other keys | as before, also a reminder that is due at this moment |
 | somebody subscribes after the answer | the reminders that are to come |
 
 - **24 hours** before is the same time of the clock on the day before, also when the clocks change in between; **2 hours** before are two real hours.
 - Each message is sent once. When the worker stands still, an answer is sent later as long as it is right and the visit has not begun; a reminder is dropped half an hour after its moment. When a worker dies between taking a message and sending it, that message is lost: rather none than two.
 - Right before it is sent the reservation is read again, and a message that is not true any more is dropped.
-- The push service is asked again only when it asks for it (429, or 503 with `Retry-After`), five times in all, and not past the time at which the message is right.
+- A message is tried again when the push service asks for it (429, or 503 with `Retry-After`), and when there was no connection to it at all (after 1, 5, 15 and 60 minutes): five attempts in all, and not past the time at which the message is right. After every other failure (500, 502, 503 without `Retry-After`, no answer) it is not: the push service may have taken it.
 - An administrator who changes the state with Shopware's own route instead of the book sends no message. A reminder still looks at the new state.
 
 #### Push services and limits
@@ -834,11 +837,13 @@ An unbranded Chromium, like the one of Playwright, subscribes at a test host of 
 
 The plugin follows no redirect, connects to no internal address, waits 10 seconds at most and reads no answer but its status. The server has to reach these hosts directly: a proxy (`https_proxy`) with an internal address counts as an internal address and is refused. No address of a device is logged. When a message is not accepted the log has the host, the status and the sales channel.
 
-Five devices per reservation; a sixth one replaces the one that was heard of least recently. One client can add 10 devices in 10 minutes (`shopbite_reservation_push`), and every call counts for `shopbite_reservation_ask`, see [Limits](#limits).
+Five devices per reservation; a sixth one replaces the one whose subscription is the oldest. To send the same subscription again does not make it newer, another language or other keys do. One client can add 10 devices in 10 minutes (`shopbite_reservation_push`), and every call counts for `shopbite_reservation_ask`, see [Limits](#limits).
 
 #### The key
 
 Each restaurant signs its messages with a key pair (VAPID, RFC 8292). The plugin derives it from `APP_SECRET` and the id of the sales channel, so there is nothing to set up, and the private key is stored nowhere: not in the database, so in no Admin API, export or backup.
+
+The public key is public, so somebody can try secrets against it offline, as with the code of a reservation: a short `APP_SECRET` somebody made up can be found that way, the random one of Shopware's installer (`bin/console system:generate-app-secret`) cannot. A copy of the shop with the same `APP_SECRET`, e.g. for staging, has the same key.
 
 A new `APP_SECRET` makes a new key. Older subscriptions are useless then: nothing is sent to them, they count as not subscribed and are deleted with their first message. The codes of the reservations become invalid at the same moment, so guests without an account have lost the page of their table anyway.
 

@@ -25,7 +25,6 @@ final readonly class PushJob
         public string $language,
         /** Of the restaurant's key the browser has subscribed with. */
         public string $keyFingerprint,
-        public string $salesChannelId,
         public string $reservationId,
         public string $state,
         public \DateTimeImmutable $startsAt,

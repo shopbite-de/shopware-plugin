@@ -257,8 +257,9 @@ class ReservationRouteTest extends TestCase
         self::assertSame(200, $this->call('changeSettings')->getStatusCode());
 
         $tasks = array_values(array_filter($this->writes(), static fn (string $sql): bool => str_contains($sql, 'scheduled_task')));
-        self::assertCount(1, $tasks);
         self::assertStringStartsWith('INSERT INTO scheduled_task ', $tasks[0]);
+        // Without messages to guests their task rests.
+        self::assertSame(['UPDATE scheduled_task SET status = :inactive WHERE name = :name AND status = :scheduled'], \array_slice($tasks, 1));
         self::assertGreaterThan($this->connection->position('COMMIT'), $this->connection->position('INSERT INTO scheduled_task'));
     }
 

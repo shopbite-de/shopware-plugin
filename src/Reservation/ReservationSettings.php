@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ShopBite\Reservation;
 
+use function Psl\Type\bool;
 use function Psl\Type\int;
 use function Psl\Type\string;
 
@@ -139,7 +140,7 @@ final readonly class ReservationSettings
             ReservationStore::moment($row['created_at']),
             // Not there yet while an update has brought the code and not run its migration.
             array_map(static fn (array $field): int => int()->coerce($row[$field[0]] ?? $field[1]), self::ONLINE_FIELDS),
-            (bool) ($row['guest_push'] ?? false),
+            bool()->coerce($row['guest_push'] ?? false),
         );
     }
 

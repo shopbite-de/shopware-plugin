@@ -8,6 +8,7 @@ use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 use ShopBite\Reservation\Push\PushKey;
 use ShopBite\Reservation\Push\PushKeys;
+use ShopBite\Reservation\Push\PushKind;
 
 #[CoversClass(PushKeys::class)]
 #[CoversClass(PushKey::class)]
@@ -59,7 +60,25 @@ class PushKeysTest extends TestCase
         self::assertStringNotContainsString($key->private, print_r($key, true));
     }
 
-    public function testAReferenceIsATopicAndNotTheId(): void
+    /**
+     * By the third table in PushPlan, and within the 32 characters of RFC 8030.
+     */
+    public function testAReminderReplacesNoAnswer(): void
+    {
+        $topics = [];
+        foreach (PushKind::cases() as $kind) {
+            $topics[$kind->value] = new PushKeys('secret')->topic(self::CHANNEL, $kind);
+        }
+
+        self::assertSame($topics['confirmed'], $topics['declined']);
+        self::assertSame($topics['confirmed'], $topics['moved']);
+        self::assertSame($topics['reminder24'], $topics['reminder2']);
+        self::assertNotSame($topics['confirmed'], $topics['reminder24']);
+        self::assertNotSame($topics['confirmed'], new PushKeys('secret')->topic(self::OTHER, PushKind::Confirmed));
+        self::assertMatchesRegularExpression('/^[A-Za-z0-9_-]{32} [A-Za-z0-9_-]{32}$/D', $topics['confirmed'] . ' ' . $topics['reminder24']);
+    }
+
+    public function testAReferenceIsNotTheId(): void
     {
         $reference = new PushKeys('secret')->reference(self::CHANNEL);
 

@@ -79,6 +79,11 @@ final class TableForOne implements MessageBusInterface
     public array $log = [];
     public bool $isWorkerRunning = true;
     public bool $isQueueThere = true;
+    public bool $isPhoneOff = false;
+    /** @var array<string, array{int, array<string, mixed>}> what the push service keeps for a phone that is off: topic => until when, message */
+    private array $kept = [];
+    /** @var list<string> messages the queue has heard of before the commit */
+    public array $early = [];
     /** @var \Closure(): MockResponse */
     public \Closure $pushService;
     /** @var array<string, int> limit => how often it was asked */
@@ -137,7 +142,15 @@ final class TableForOne implements MessageBusInterface
         $client = new MockHttpClient(function (string $method, string $url, array $options): MockResponse {
             $response = ($this->pushService)();
             if ($response->getInfo('http_code') === 201) {
-                $this->got[] = ['at' => $this->local('Y-m-d H:i'), ...json_decode($this->phone->read($options['body']), true)];
+                $message = json_decode($this->phone->read($options['body']), true);
+                $header = static fn (string $name): string => substr($options['normalized_headers'][$name][0], \strlen($name) + 2);
+                if ($this->isPhoneOff) {
+                    // RFC 8030: one with the same topic replaces the one that waits, with its time to live.
+                    unset($this->kept[$header('topic')]);
+                    $this->kept[$header('topic')] = [$this->clock->now()->getTimestamp() + (int) $header('ttl'), $message];
+                } else {
+                    $this->got[] = ['at' => $this->local('Y-m-d H:i'), ...$message];
+                }
             }
 
             return $response;
@@ -216,6 +229,17 @@ final class TableForOne implements MessageBusInterface
         }
     }
 
+    public function switchPhoneOn(): void
+    {
+        $this->isPhoneOff = false;
+        foreach ($this->kept as [$until, $message]) {
+            if ($this->clock->now()->getTimestamp() < $until) {
+                $this->got[] = ['at' => $this->local('Y-m-d H:i'), ...$message];
+            }
+        }
+        $this->kept = [];
+    }
+
     public function stopWorker(): void
     {
         $this->isWorkerRunning = false;
@@ -251,6 +275,9 @@ final class TableForOne implements MessageBusInterface
             throw new \RuntimeException('The queue is gone. https://fcm.googleapis.com/secret');
         }
         \assert($message instanceof PushMessageDue);
+        if ($this->connection->isTransactionActive()) {
+            $this->early[] = $message->id;
+        }
         $delay = array_sum(array_map(static fn (object $stamp): int => $stamp instanceof DelayStamp ? $stamp->getDelay() : 0, $stamps));
         $this->queue[] = [$message->id, $this->clock->now()->modify('+' . $delay . ' milliseconds')];
 
